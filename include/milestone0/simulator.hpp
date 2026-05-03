@@ -1,0 +1,45 @@
+#pragma once
+#include <map>
+#include <vector>
+#include <string>
+#include <memory>
+#include <utility>
+
+#include "milestone0/node.hpp"
+#include "milestone0/link.hpp"
+
+class Simulator {
+public:
+    std::map<std::string, std::shared_ptr<Node>> nodes;
+
+    std::vector<std::shared_ptr<Link>> links;
+
+    static Simulator& getInstance();
+
+    std::shared_ptr<Node> createNode(const std::string& typeStr,
+                                     const std::string& name);
+
+    std::shared_ptr<Node> getNode(const std::string& name) const;
+
+    bool linkDevices(const std::string& endpoint1,
+                     const std::string& endpoint2,
+                     int delayMs = 0);
+
+    bool unlinkDevices(const std::string& endpoint1,
+                       const std::string& endpoint2);
+
+    void printTopology() const;
+
+    bool save(const std::string& filename = "topology.json") const;
+
+    bool load(const std::string& filename = "topology.json");
+
+    void clear();
+
+private:
+    Simulator() = default;
+    Simulator(const Simulator&) = delete;
+    Simulator& operator=(const Simulator&) = delete;
+
+    std::pair<std::string, int> parseEndpoint(const std::string& endpoint) const;
+};
