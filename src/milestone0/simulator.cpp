@@ -1,0 +1,360 @@
+#include "milestone0/simulator.hpp"
+#include "milestone0/interface.hpp"
+#include "json_minimal.hpp"
+
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <algorithm>
+#include <stdexcept>
+
+Simulator& Simulator::getInstance() {
+    static Simulator instance;
+    return instance;
+}
+std::pair<std::string, int> Simulator::parseEndpoint(const std::string& ep) const {
+    auto pos = ep.find(':');
+    if (pos == std::string::npos) {
+        return {ep, -1};  
+    }
+    std::string nodeName = ep.substr(0, pos);
+    int port = -1;
+    try {
+        port = std::stoi(ep.substr(pos + 1));
+    } catch (...) {
+        std::cout << "Error: Format port tidak valid dalam '" << ep << "'\n";
+        return {nodeName, -1};
+    }
+    return {nodeName, port};
+}
+
+std::shared_ptr<Node> Simulator::createNode(const std::string& typeStr,
+                                            const std::string& name) {
+    if (nodes.count(name)) {
+        std::cout << "Error: Node '" << name << "' sudah ada.\n";
+        return nullptr;
+    }
+
+    NodeType type;
+    if      (typeStr == "host")   type = NodeType::HOST;
+    else if (typeStr == "switch") type = NodeType::SWITCH;
+    else if (typeStr == "router") type = NodeType::ROUTER;
+    else {
+        std::cout << "Error: Tipe tidak valid '" << typeStr
+                  << "'. Gunakan: host | switch | router\n";
+        return nullptr;
+    }
+
+    auto node = std::make_shared<Node>(name, type);
+    nodes[name] = node;
+    std::cout << "[Simulator] Node " << typeStr << " '" << name << "' berhasil dibuat.\n";
+    return node;
+}
+
+std::shared_ptr<Node> Simulator::getNode(const std::string& name) const {
+    auto it = nodes.find(name);
+    if (it == nodes.end()) {
+        std::cout << "Error: Node '" << name << "' tidak ditemukan.\n";
+        return nullptr;
+    }
+    return it->second;
+}
+
+bool Simulator::linkDevices(const std::string& ep1, const std::string& ep2, int delayMs) {
+    auto [name1, port1] = parseEndpoint(ep1);
+    auto [name2, port2] = parseEndpoint(ep2);
+
+    auto node1 = getNode(name1);
+    auto node2 = getNode(name2);
+    if (!node1 || !node2) return false;
+
+    if (port1 < 0) port1 = node1->getNextPort();
+    if (port2 < 0) port2 = node2->getNextPort();
+
+    auto iface1 = node1->getOrCreateInterface(port1);
+    auto iface2 = node2->getOrCreateInterface(port2);
+
+    if (iface1->isConnected()) {
+        std::cout << "Error: " << name1 << ":Port" << port1 << " sudah terhubung.\n";
+        return false;
+    }
+    if (iface2->isConnected()) {
+        std::cout << "Error: " << name2 << ":Port" << port2 << " sudah terhubung.\n";
+        return false;
+    }
+
+    auto link = std::make_shared<Link>(iface1.get(), iface2.get(), delayMs);
+    links.push_back(link);
+
+    std::cout << "[Simulator] Link dibuat: "
+              << name1 << ":Port" << port1
+              << " (" << iface1->macAddress << ")"
+              << " <--" << delayMs << "ms--> "
+              << name2 << ":Port" << port2
+              << " (" << iface2->macAddress << ")\n";
+    return true;
+}
+
+bool Simulator::unlinkDevices(const std::string& ep1, const std::string& ep2) {
+    auto [name1, port1] = parseEndpoint(ep1);
+    auto [name2, port2] = parseEndpoint(ep2);
+
+    for (auto it = links.begin(); it != links.end(); ++it) {
+        auto& lk = *it;
+        if (!lk->isActive()) continue;
+
+        Interface* a = lk->interfaceA;
+        Interface* b = lk->interfaceB;
+        auto matches = [&](Interface* x, const std::string& n, int p) {
+            auto xn = x->getNode();
+            return xn && xn->name == n && (p < 0 || x->portNumber == p);
+        };
+
+        bool found = (matches(a, name1, port1) && matches(b, name2, port2))
+                  || (matches(a, name2, port2) && matches(b, name1, port1));
+
+        if (found) {
+            auto an = a->getNode();
+            auto bn = b->getNode();
+            std::cout << "[Simulator] Link diputus: "
+                      << (an ? an->name : "?") << ":Port" << a->portNumber
+                      << " <--> "
+                      << (bn ? bn->name : "?") << ":Port" << b->portNumber << "\n";
+            lk->disconnect();
+            links.erase(it);
+            return true;
+        }
+    }
+
+    std::cout << "Error: Tidak ada link antara '"
+              << ep1 << "' dan '" << ep2 << "'.\n";
+    return false;
+}
+
+void Simulator::printTopology() const {
+    std::cout << "\n=== Topologi Aktif ===\n";
+    std::cout << "Nodes (" << nodes.size() << "):\n";
+    for (auto& [name, node] : nodes) {
+        std::cout << "  [" << node->typeName() << "] " << name;
+        if (!node->ipAddress.empty())
+            std::cout << "  IP=" << node->ipAddress
+                      << "  GW=" << node->defaultGateway;
+        std::cout << "\n";
+        for (auto& [port, iface] : node->interfaces) {
+            std::cout << "    Port" << port << " MAC=" << iface->macAddress;
+            if (!iface->ipAddress.empty())
+                std::cout << " IP=" << iface->ipAddress;
+            if (iface->isConnected()) {
+                Interface* other = iface->link->otherEnd(iface.get());
+                auto on = other->getNode();
+                std::cout << " --> "
+                          << (on ? on->name : "?") << ":Port" << other->portNumber;
+            } else {
+                std::cout << " (unconnected)";
+            }
+            std::cout << "\n";
+        }
+    }
+
+    std::cout << "\nLinks (" << links.size() << "):\n";
+    for (auto& lk : links) {
+        if (!lk->isActive()) continue;
+        Interface* a = lk->interfaceA;
+        Interface* b = lk->interfaceB;
+        std::cout << "  " << (a->getNode() ? a->getNode()->name : "?") << ":Port" << a->portNumber
+                  << " <--" << lk->delayMs << "ms--> "
+                  << (b->getNode() ? b->getNode()->name : "?") << ":Port" << b->portNumber << "\n";
+    }
+    std::cout << "======================\n\n";
+}
+
+bool Simulator::save(const std::string& filename) const {
+    Json root(Json::Object{});
+    Json hosts(Json::Array{});
+    Json switches(Json::Array{});
+    Json routers(Json::Array{});
+    Json linksArr(Json::Array{});
+
+    for (auto& [name, node] : nodes) {
+        Json n(Json::Object{});
+        n["name"] = Json(name);
+
+        if (node->type == NodeType::HOST) {
+            n["ip_address"]      = Json(node->ipAddress);
+            n["default_gateway"] = Json(node->defaultGateway);
+            hosts.push_back(n);
+
+        } else if (node->type == NodeType::SWITCH) {
+            n["num_ports"] = Json(node->numPorts);
+            Json vlans(Json::Array{});
+            for (auto& [port, iface] : node->interfaces) {
+                if (!iface->vlanMode.empty()) {
+                    Json v(Json::Object{});
+                    v["port"] = Json(port);
+                    v["mode"] = Json(iface->vlanMode);
+                    if (iface->vlanMode == "access")
+                        v["vlan_id"] = Json(iface->vlanId);
+                    vlans.push_back(v);
+                }
+            }
+            n["vlans"] = vlans;
+            switches.push_back(n);
+
+        } else if (node->type == NodeType::ROUTER) {
+            Json ifaceArr(Json::Array{});
+            for (auto& [port, iface] : node->interfaces) {
+                Json iv(Json::Object{});
+                iv["port"]       = Json(port);
+                iv["ip_address"] = Json(iface->ipAddress);
+                ifaceArr.push_back(iv);
+            }
+            n["interfaces"] = ifaceArr;
+
+            Json rtArr(Json::Array{});
+            for (auto& entry : node->routingTable) {
+                Json re(Json::Object{});
+                re["destination"] = Json(entry.destination);
+                re["next_hop"]    = Json(entry.nextHop);
+                re["interface"]   = Json(entry.interface);
+                rtArr.push_back(re);
+            }
+            n["routing_table"] = rtArr;
+            routers.push_back(n);
+        }
+    }
+
+    for (auto& lk : links) {
+        if (!lk->isActive()) continue;
+        Interface* a = lk->interfaceA;
+        Interface* b = lk->interfaceB;
+
+        Json lj(Json::Object{});
+        Json eps(Json::Array{});
+
+        auto epStr = [](Interface* iface) -> std::string {
+            auto n = iface->getNode();
+            return (n ? n->name : "?") + ":" + std::to_string(iface->portNumber);
+        };
+        eps.push_back(Json(epStr(a)));
+        eps.push_back(Json(epStr(b)));
+        lj["endpoints"] = eps;
+        lj["delay"]     = Json(lk->delayMs);
+        linksArr.push_back(lj);
+    }
+
+    root["hosts"]    = hosts;
+    root["switches"] = switches;
+    root["routers"]  = routers;
+    root["links"]    = linksArr;
+
+    std::ofstream f(filename);
+    if (!f) {
+        std::cout << "Error: Tidak dapat menulis ke '" << filename << "'\n";
+        return false;
+    }
+    f << root.dump(2);
+    std::cout << "[Simulator] Topologi disimpan ke '" << filename << "'\n";
+    return true;
+}
+
+bool Simulator::load(const std::string& filename) {
+    Json root;
+    try {
+        std::ifstream f(filename);
+        if (!f) { std::cout << "Error: File '" << filename << "' tidak ditemukan.\n"; return false; }
+        std::string content((std::istreambuf_iterator<char>(f)),
+                             std::istreambuf_iterator<char>());
+        root = Json::parse(content);
+    } catch (std::exception& e) {
+        std::cout << "Error parsing JSON: " << e.what() << "\n";
+        return false;
+    }
+
+    clear();  
+
+    if (root.contains("hosts")) {
+        for (size_t i = 0; i < root["hosts"].size(); ++i) {
+            const Json& h = root["hosts"][i];
+            auto node = createNode("host", h["name"].get_string());
+            if (node) {
+                node->ipAddress      = h.contains("ip_address")      ? h["ip_address"].get_string()      : "";
+                node->defaultGateway = h.contains("default_gateway")  ? h["default_gateway"].get_string() : "";
+            }
+        }
+    }
+
+    if (root.contains("switches")) {
+        for (size_t i = 0; i < root["switches"].size(); ++i) {
+            const Json& s = root["switches"][i];
+            auto node = createNode("switch", s["name"].get_string());
+            if (node) {
+                node->numPorts = s.contains("num_ports") ? s["num_ports"].get_int() : 0;
+                if (s.contains("vlans")) {
+                    for (size_t j = 0; j < s["vlans"].size(); ++j) {
+                        const Json& v = s["vlans"][j];
+                        int port = v["port"].get_int();
+                        auto iface = node->getOrCreateInterface(port);
+                        iface->vlanMode = v.contains("mode") ? v["mode"].get_string() : "";
+                        iface->vlanId   = v.contains("vlan_id") ? v["vlan_id"].get_int() : 0;
+                    }
+                }
+            }
+        }
+    }
+
+    if (root.contains("routers")) {
+        for (size_t i = 0; i < root["routers"].size(); ++i) {
+            const Json& r = root["routers"][i];
+            auto node = createNode("router", r["name"].get_string());
+            if (!node) continue;
+            if (r.contains("interfaces")) {
+                for (size_t j = 0; j < r["interfaces"].size(); ++j) {
+                    const Json& iv = r["interfaces"][j];
+                    int port = iv["port"].get_int();
+                    auto iface = node->getOrCreateInterface(port);
+                    iface->ipAddress = iv.contains("ip_address")
+                                       ? iv["ip_address"].get_string() : "";
+                }
+            }
+
+            if (r.contains("routing_table")) {
+                for (size_t j = 0; j < r["routing_table"].size(); ++j) {
+                    const Json& re = r["routing_table"][j];
+                    RoutingEntry entry;
+                    entry.destination = re.contains("destination")
+                                        ? re["destination"].get_string() : "";
+                    entry.nextHop     = re.contains("next_hop")
+                                        ? re["next_hop"].get_string()    : "";
+                    entry.interface   = re.contains("interface")
+                                        ? re["interface"].get_int()      : -1;
+                    node->routingTable.push_back(entry);
+                }
+            }
+        }
+    }
+
+    if (root.contains("links")) {
+        for (size_t i = 0; i < root["links"].size(); ++i) {
+            const Json& lj = root["links"][i];
+            if (!lj.contains("endpoints") || lj["endpoints"].size() < 2) continue;
+
+            std::string ep1 = lj["endpoints"][0].get_string();
+            std::string ep2 = lj["endpoints"][1].get_string();
+            int delay = lj.contains("delay") ? lj["delay"].get_int() : 0;
+
+            linkDevices(ep1, ep2, delay);
+        }
+    }
+
+    std::cout << "[Simulator] Topologi dimuat dari '" << filename << "' ("
+              << nodes.size() << " node, " << links.size() << " link)\n";
+    return true;
+}
+
+void Simulator::clear() {
+    for (auto& lk : links) lk->disconnect();
+    links.clear();
+    nodes.clear();
+
+    Interface::resetCounter();
+}
