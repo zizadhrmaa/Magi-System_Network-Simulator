@@ -89,7 +89,21 @@ void CLI::processCommand(const std::string& line) {
                 } else if (subcmd == "arp") {
                     host->showArpCache();
                 } else if (subcmd == "tcp_connect") {
-                    std::cout << "[Stub] tcp_connect tersedia di Milestone 3+.\n";
+                    if (args.size() < 4) { std::cout << "Penggunaan: <host> tcp_connect <ip> <port>\n"; return; }
+                    try {
+                        uint16_t port = uint16_t(std::stoi(args[3]));
+                        host->tcpConnect(args[2], port);
+                    } catch (...) {
+                        std::cout << "Error: port harus angka valid.\n";
+                    }
+                } else if (subcmd == "tcp_listen") {
+                    if (args.size() < 3) { std::cout << "Penggunaan: <host> tcp_listen <port>\n"; return; }
+                    try {
+                        uint16_t port = uint16_t(std::stoi(args[2]));
+                        host->tcpListen(port);
+                    } catch (...) {
+                        std::cout << "Error: port harus angka valid.\n";
+                    }
                 } else if (subcmd == "http_get") {
                     std::cout << "[Stub] http_get tersedia di Milestone 4+.\n";
                 } else if (subcmd == "http_server") {
