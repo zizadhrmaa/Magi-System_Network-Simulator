@@ -4,6 +4,7 @@
 #include <string>
 #include <memory>
 #include <utility>
+#include <optional>
 
 #include "milestone0/node.hpp"
 #include "milestone0/link.hpp"
@@ -41,5 +42,14 @@ private:
     Simulator(const Simulator&) = delete;
     Simulator& operator=(const Simulator&) = delete;
 
-    std::pair<std::string, int> parseEndpoint(const std::string& endpoint) const;
+    struct Endpoint {
+        std::string nodeName;
+        int port = -1;
+        bool hasExplicitPort = false;
+    };
+
+    std::optional<Endpoint> parseEndpoint(const std::string& endpoint) const;
+    bool resolveLinkPort(const std::shared_ptr<Node>& node, const Endpoint& endpoint, int& port) const;
+    bool resolveUnlinkPort(const std::shared_ptr<Node>& node, const Endpoint& endpoint, int& port) const;
+    bool validatePortForNode(const std::shared_ptr<Node>& node, int port) const;
 };

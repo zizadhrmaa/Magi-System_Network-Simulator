@@ -12,7 +12,9 @@ SRCS := src/main.cpp \
         src/milestone1/arp.cpp \
         src/milestone1/switch.cpp \
         src/milestone1/host.cpp \
-        src/milestone1/router.cpp
+        src/milestone1/router.cpp \
+        src/milestone2/ipv4.cpp \
+        src/milestone2/icmp.cpp
 
 OBJS := $(SRCS:.cpp=.o)
 

@@ -2,6 +2,8 @@
 #include "milestone0/node.hpp"
 #include "milestone1/arp.hpp"
 #include "milestone1/ethernet.hpp"
+#include "milestone2/ipv4.hpp"
+#include "milestone2/icmp.hpp"
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -10,24 +12,39 @@ class Host : public Node {
 public:
     ARPCache arpCache;
 
+    struct IcmpResult {
+        bool        valid        = false;
+        bool        isReply      = false;
+        bool        isExceeded   = false;
+        bool        isUnreachable= false;
+        std::string fromIp;
+        int         ttl          = 0;
+        uint16_t    seq          = 0;
+    };
+    IcmpResult lastIcmpResult;
+    bool       collectingIcmp = false;
+
     explicit Host(const std::string& name);
 
     void handleReceive(Interface& iface, const std::vector<uint8_t>& raw) override;
-    void sendL3Packet(const std::string& dstIp, const std::vector<uint8_t>& l3);
-    void showArpCache() const;
-    void ping(const std::string& dstIp);
+    void sendL3Packet(const std::string& dstIp, const std::vector<uint8_t>& l3,
+                      uint8_t ttl = DEFAULT_TTL);
+    void showArpCache()      const;
     void invalidateArpCache();
+    void ping(const std::string& dstIp);
+    void traceroute(const std::string& dstIp, int maxHops = 30);
 
 private:
     Interface*  getOutInterface()              const;
     std::string myIp()                         const;
-    bool        isLocalSubnet(const std::string& dstIp) const;
-    std::string resolveNextHop(const std::string& dstIp) const;
+    bool        isLocalSubnet(const std::string& ip) const;
+    std::string resolveNextHop(const std::string& ip) const;
 
     void sendArpRequest(const std::string& targetIp);
     void sendArpReply(const std::string& dstMac, const std::string& dstIp);
     void processArp(const ARPMessage& arp);
-    void processFrame(const EthernetFrame& frame);
+    void processIPv4(const EthernetFrame& frame);
+    void processICMP(const std::string& srcIp, const ICMPMessage& icmp, int ttl);
     void sendFrame(const std::string& dstMac, uint16_t etherType,
                    const std::vector<uint8_t>& payload);
 };

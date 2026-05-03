@@ -10,10 +10,10 @@
 
 void CLI::printBanner() const {
     std::cout << R"(
-  __  __    _    ____ ___ 
+  __  __    _    ____ ___
  |  \/  |  / \  / ___|_ _|
- | |\/| | / _ \| |  _ | | 
- | |  | |/ ___ \ |_| || | 
+ | |\/| | / _ \| |  _ | |
+ | |  | |/ ___ \ |_| || |
  |_|  |_/_/   \_\____|___|
   OSI Layer Network Simulator
   Ketik 'help' untuk daftar perintah.
@@ -83,10 +83,11 @@ void CLI::processCommand(const std::string& line) {
                 if (subcmd == "ping") {
                     if (args.size() < 3) { std::cout << "Penggunaan: <host> ping <ip>\n"; return; }
                     host->ping(args[2]);
+                } else if (subcmd == "traceroute") {
+                    if (args.size() < 3) { std::cout << "Penggunaan: <host> traceroute <ip>\n"; return; }
+                    host->traceroute(args[2]);
                 } else if (subcmd == "arp") {
                     host->showArpCache();
-                } else if (subcmd == "traceroute") {
-                    std::cout << "[Stub] traceroute tersedia di Milestone 2+.\n";
                 } else if (subcmd == "tcp_connect") {
                     std::cout << "[Stub] tcp_connect tersedia di Milestone 3+.\n";
                 } else if (subcmd == "http_get") {
@@ -141,8 +142,21 @@ void CLI::cmdLink(const std::vector<std::string>& args) {
     if (args.size() < 3) { std::cout << "Penggunaan: link <dev1>[:<port>] <dev2>[:<port>] [delay_ms]\n"; return; }
     int delay = 0;
     if (args.size() >= 4) {
-        try { delay = std::stoi(args[3]); }
-        catch (...) { std::cout << "Error: delay_ms harus angka.\n"; return; }
+        try {
+            size_t parsed = 0;
+            delay = std::stoi(args[3], &parsed);
+            if (parsed != args[3].size()) {
+                std::cout << "Error: delay_ms harus angka bulat non-negatif.\n";
+                return;
+            }
+        } catch (...) {
+            std::cout << "Error: delay_ms harus angka bulat non-negatif.\n";
+            return;
+        }
+        if (delay < 0) {
+            std::cout << "Error: delay_ms tidak boleh negatif.\n";
+            return;
+        }
     }
     Simulator::getInstance().linkDevices(args[1], args[2], delay);
 }

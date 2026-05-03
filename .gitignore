@@ -1,0 +1,7 @@
+# Build artifacts
+magi
+*.o
+
+# Generated test output
+test_output.json
+output.json

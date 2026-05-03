@@ -10,26 +10,100 @@
 #include <sstream>
 #include <algorithm>
 #include <stdexcept>
+#include <cctype>
+#include <limits>
 
 Simulator& Simulator::getInstance() {
     static Simulator instance;
     return instance;
 }
 
-std::pair<std::string, int> Simulator::parseEndpoint(const std::string& ep) const {
+std::optional<Simulator::Endpoint> Simulator::parseEndpoint(const std::string& ep) const {
+    if (ep.empty()) {
+        std::cout << "Error: Endpoint kosong.\n";
+        return std::nullopt;
+    }
+
     auto pos = ep.find(':');
     if (pos == std::string::npos) {
-        return {ep, -1};
+        return Endpoint{ep, -1, false};
     }
+
+    if (ep.find(':', pos + 1) != std::string::npos) {
+        std::cout << "Error: Format endpoint tidak valid dalam '" << ep << "'.\n";
+        return std::nullopt;
+    }
+
     std::string nodeName = ep.substr(0, pos);
-    int port = -1;
-    try {
-        port = std::stoi(ep.substr(pos + 1));
-    } catch (...) {
-        std::cout << "Error: Format port tidak valid dalam '" << ep << "'\n";
-        return {nodeName, -1};
+    std::string portText = ep.substr(pos + 1);
+    if (nodeName.empty() || portText.empty()) {
+        std::cout << "Error: Format endpoint tidak valid dalam '" << ep << "'.\n";
+        return std::nullopt;
     }
-    return {nodeName, port};
+
+    for (char ch : portText) {
+        if (!std::isdigit(static_cast<unsigned char>(ch))) {
+            std::cout << "Error: Format port tidak valid dalam '" << ep
+                      << "'. Port harus bilangan bulat positif.\n";
+            return std::nullopt;
+        }
+    }
+
+    long long parsed = 0;
+    try {
+        parsed = std::stoll(portText);
+    } catch (...) {
+        std::cout << "Error: Format port tidak valid dalam '" << ep << "'.\n";
+        return std::nullopt;
+    }
+    if (parsed <= 0 || parsed > std::numeric_limits<int>::max()) {
+        std::cout << "Error: Port pada '" << ep << "' harus berada pada rentang 1.."
+                  << std::numeric_limits<int>::max() << ".\n";
+        return std::nullopt;
+    }
+
+    return Endpoint{nodeName, static_cast<int>(parsed), true};
+}
+
+bool Simulator::validatePortForNode(const std::shared_ptr<Node>& node, int port) const {
+    if (!node) return false;
+    if (port <= 0) {
+        std::cout << "Error: Port harus bilangan bulat positif.\n";
+        return false;
+    }
+    if (node->type == NodeType::HOST && port != 1) {
+        std::cout << "Error: Host '" << node->name
+                  << "' hanya mendukung Port1 pada simulator ini.\n";
+        return false;
+    }
+    if (node->type == NodeType::SWITCH && node->numPorts > 0 && port > node->numPorts) {
+        std::cout << "Error: Switch '" << node->name << "' hanya memiliki "
+                  << node->numPorts << " port; Port" << port << " tidak valid.\n";
+        return false;
+    }
+    return true;
+}
+
+bool Simulator::resolveLinkPort(const std::shared_ptr<Node>& node, const Endpoint& endpoint, int& port) const {
+    if (!node) return false;
+    if (endpoint.hasExplicitPort) {
+        port = endpoint.port;
+    } else if (node->type == NodeType::HOST) {
+        port = 1;
+    } else {
+        port = node->getNextPort();
+    }
+    return validatePortForNode(node, port);
+}
+
+bool Simulator::resolveUnlinkPort(const std::shared_ptr<Node>& node, const Endpoint& endpoint, int& port) const {
+    if (!node) return false;
+    if (endpoint.hasExplicitPort) {
+        port = endpoint.port;
+        return validatePortForNode(node, port);
+    }
+    port = (node->type == NodeType::HOST) ? 1 : -1;
+    return true;
 }
 
 std::shared_ptr<Node> Simulator::createNode(const std::string& typeStr,
@@ -64,28 +138,38 @@ std::shared_ptr<Node> Simulator::getNode(const std::string& name) const {
 }
 
 bool Simulator::linkDevices(const std::string& ep1, const std::string& ep2, int delayMs) {
-    auto [name1, port1] = parseEndpoint(ep1);
-    auto [name2, port2] = parseEndpoint(ep2);
+    if (delayMs < 0) {
+        std::cout << "Error: delay_ms tidak boleh negatif.\n";
+        return false;
+    }
 
-    auto node1 = getNode(name1);
-    auto node2 = getNode(name2);
+    auto parsed1 = parseEndpoint(ep1);
+    auto parsed2 = parseEndpoint(ep2);
+    if (!parsed1 || !parsed2) return false;
+
+    auto node1 = getNode(parsed1->nodeName);
+    auto node2 = getNode(parsed2->nodeName);
     if (!node1 || !node2) return false;
 
+    const std::string& name1 = parsed1->nodeName;
+    const std::string& name2 = parsed2->nodeName;
 
-    if (port1 < 0) port1 = node1->getNextPort();
-    if (port2 < 0) port2 = node2->getNextPort();
+    int port1 = -1;
+    int port2 = -1;
+    if (!resolveLinkPort(node1, *parsed1, port1)) return false;
+    if (!resolveLinkPort(node2, *parsed2, port2)) return false;
 
-    auto iface1 = node1->getOrCreateInterface(port1);
-    auto iface2 = node2->getOrCreateInterface(port2);
-
-    if (iface1->isConnected()) {
+    if (node1->isPortConnected(port1)) {
         std::cout << "Error: " << name1 << ":Port" << port1 << " sudah terhubung.\n";
         return false;
     }
-    if (iface2->isConnected()) {
+    if (node2->isPortConnected(port2)) {
         std::cout << "Error: " << name2 << ":Port" << port2 << " sudah terhubung.\n";
         return false;
     }
+
+    auto iface1 = node1->getOrCreateInterface(port1);
+    auto iface2 = node2->getOrCreateInterface(port2);
 
     auto link = std::make_shared<Link>(iface1.get(), iface2.get(), delayMs);
     links.push_back(link);
@@ -100,8 +184,21 @@ bool Simulator::linkDevices(const std::string& ep1, const std::string& ep2, int 
 }
 
 bool Simulator::unlinkDevices(const std::string& ep1, const std::string& ep2) {
-    auto [name1, port1] = parseEndpoint(ep1);
-    auto [name2, port2] = parseEndpoint(ep2);
+    auto parsed1 = parseEndpoint(ep1);
+    auto parsed2 = parseEndpoint(ep2);
+    if (!parsed1 || !parsed2) return false;
+
+    auto node1 = getNode(parsed1->nodeName);
+    auto node2 = getNode(parsed2->nodeName);
+    if (!node1 || !node2) return false;
+
+    int port1 = -1;
+    int port2 = -1;
+    if (!resolveUnlinkPort(node1, *parsed1, port1)) return false;
+    if (!resolveUnlinkPort(node2, *parsed2, port2)) return false;
+
+    const std::string& name1 = parsed1->nodeName;
+    const std::string& name2 = parsed2->nodeName;
 
     for (auto it = links.begin(); it != links.end(); ++it) {
         auto& lk = *it;

@@ -3,6 +3,7 @@
 #include <iostream>
 #include <iomanip>
 #include <stdexcept>
+#include <chrono>
 
 Host::Host(const std::string& name) : Node(name, NodeType::HOST) {}
 
@@ -18,8 +19,8 @@ std::string Host::resolveNextHop(const std::string& dstIp) const {
 }
 
 Interface* Host::getOutInterface() const {
-    for (auto& [port, iface] : interfaces)
-        if (iface->isConnected()) return iface.get();
+    auto it = interfaces.find(1);
+    if (it != interfaces.end() && it->second->isConnected()) return it->second.get();
     return nullptr;
 }
 
@@ -51,10 +52,9 @@ void Host::sendArpReply(const std::string& dstMac, const std::string& dstIp) {
 
 void Host::processArp(const ARPMessage& arp) {
     arpCache.learn(arp.senderIp, arp.senderMac);
-
-    if (arp.isRequest() && arp.targetIp == myIp()) {
+    if (arp.isRequest() && arp.targetIp == myIp())
         sendArpReply(arp.senderMac, arp.senderIp);
-    } else if (arp.isReply() && arp.targetIp == myIp()) {
+    else if (arp.isReply() && arp.targetIp == myIp()) {
         std::cout << "[" << name << "] ARP Reply diterima: "
                   << arp.senderIp << " ada di " << arp.senderMac << "\n";
         auto pending = arpCache.dequeue(arp.senderIp);
@@ -67,30 +67,76 @@ void Host::processArp(const ARPMessage& arp) {
     }
 }
 
-void Host::processFrame(const EthernetFrame& frame) {
-    Interface* out = getOutInterface();
-    if (out && frame.dstMac != out->macAddress && !frame.isBroadcast()) return;
-    if (frame.etherType == ETHERTYPE_ARP) {
-        try { processArp(ARPMessage::decode(frame.payload)); }
-        catch (std::exception& e) {
-            std::cout << "[" << name << "] ARP error: " << e.what() << "\n";
-        }
-    } else if (frame.etherType == ETHERTYPE_IPV4) {
-        std::cout << "[" << name << "] Menerima IP packet ("
-                  << frame.payload.size() << " bytes) — diproses di Milestone 2.\n";
+void Host::processICMP(const std::string& srcIp, const ICMPMessage& icmp, int ttl) {
+    if (icmp.isEchoRequest()) {
+        auto reply = ICMPMessage::makeEchoReply(icmp.identifier, icmp.sequence, icmp.payload);
+        IPv4Packet ipReply(myIp(), srcIp, IPPROTO_ICMP, reply.toBytes());
+        sendL3Packet(srcIp, ipReply.toBytes());
+        return;
+    }
+    if (!collectingIcmp) return;
+    if (icmp.isEchoReply()) {
+        lastIcmpResult = {true, true, false, false, srcIp, ttl, icmp.sequence};
+    } else if (icmp.isTimeExceeded()) {
+        lastIcmpResult = {true, false, true, false, srcIp, ttl, 0};
+    } else if (icmp.isUnreachable()) {
+        lastIcmpResult = {true, false, false, true, srcIp, ttl, 0};
     }
 }
 
-void Host::handleReceive(Interface& /*iface*/, const std::vector<uint8_t>& raw) {
-    try { processFrame(EthernetFrame::decode(raw)); }
+void Host::processIPv4(const EthernetFrame& frame) {
+    IPv4Packet ip;
+    try { ip = IPv4Packet::decode(frame.payload); }
     catch (std::exception& e) {
+        std::cout << "[" << name << "] IPv4 error: " << e.what() << "\n";
+        return;
+    }
+    if (ip.dstIp != myIp() && ip.dstIp != "255.255.255.255") return;
+
+    if (ip.protocol == IPPROTO_ICMP) {
+        try {
+            auto icmp = ICMPMessage::decode(ip.payload);
+            processICMP(ip.srcIp, icmp, ip.ttl);
+        } catch (std::exception& e) {
+            std::cout << "[" << name << "] ICMP error: " << e.what() << "\n";
+        }
+    }
+}
+
+void Host::handleReceive(Interface& , const std::vector<uint8_t>& raw) {
+    try {
+        auto frame = EthernetFrame::decode(raw);
+        Interface* out = getOutInterface();
+        if (out && frame.dstMac != out->macAddress && !frame.isBroadcast()) return;
+        if (frame.etherType == ETHERTYPE_ARP) {
+            try { processArp(ARPMessage::decode(frame.payload)); }
+            catch (...) {}
+        } else if (frame.etherType == ETHERTYPE_IPV4) {
+            processIPv4(frame);
+        }
+    } catch (std::exception& e) {
         std::cout << "[" << name << "] Frame rusak: " << e.what() << "\n";
     }
 }
 
-void Host::sendL3Packet(const std::string& dstIp, const std::vector<uint8_t>& l3) {
+void Host::sendL3Packet(const std::string& dstIp, const std::vector<uint8_t>& l3,
+                        uint8_t ) {
+    try { ipToBytes(dstIp); }
+    catch (std::exception& e) {
+        std::cout << "[" << name << "] IP tujuan tidak valid: " << e.what() << "\n";
+        return;
+    }
+    if (!isLocalSubnet(dstIp) && defaultGateway.empty()) {
+        std::cout << "[" << name << "] Tidak ada default gateway untuk tujuan "
+                  << dstIp << ".\n";
+        return;
+    }
     std::string nextHop = resolveNextHop(dstIp);
-    std::string mac = arpCache.lookup(nextHop);
+    if (nextHop.empty()) {
+        std::cout << "[" << name << "] Next hop kosong untuk tujuan " << dstIp << ".\n";
+        return;
+    }
+    std::string mac     = arpCache.lookup(nextHop);
     if (!mac.empty()) {
         sendFrame(mac, ETHERTYPE_IPV4, l3);
     } else {
@@ -102,19 +148,84 @@ void Host::sendL3Packet(const std::string& dstIp, const std::vector<uint8_t>& l3
 }
 
 void Host::ping(const std::string& dstIp) {
-    std::cout << "[" << name << "] Mengirim ICMP Echo Request ke " << dstIp << "...\n";
     if (ipAddress.empty()) {
         std::cout << "[" << name << "] Error: IP belum dikonfigurasi.\n";
         return;
     }
-    std::vector<uint8_t> icmp = {
-        0x08, 0x00, 0x00, 0x00,
-        0x00, 0x01, 0x00, 0x01,
-        'M','a','g','i'
-    };
-    sendL3Packet(dstIp, icmp);
-    std::cout << "[" << name << "] Ping selesai"
-              << " (ICMP reply tersedia di Milestone 2)\n";
+    try { ipToBytes(dstIp); }
+    catch (std::exception& e) {
+        std::cout << "[" << name << "] IP tujuan tidak valid: " << e.what() << "\n";
+        return;
+    }
+    static uint16_t pingId = 1;
+    uint16_t id  = pingId++;
+    uint16_t seq = 1;
+
+    auto icmp = ICMPMessage::makeEchoRequest(id, seq);
+    IPv4Packet ipPkt(myIp(), dstIp, IPPROTO_ICMP, icmp.toBytes());
+
+    std::cout << "[" << name << "] Mengirim ICMP Echo Request ke " << dstIp
+              << " (id=" << id << " seq=" << seq << ")...\n";
+
+    lastIcmpResult  = {};
+    collectingIcmp  = true;
+    auto t0 = std::chrono::steady_clock::now();
+    sendL3Packet(dstIp, ipPkt.toBytes());
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - t0).count();
+    collectingIcmp  = false;
+
+    if (lastIcmpResult.valid && lastIcmpResult.isReply) {
+        std::cout << "[" << name << "] Reply from " << lastIcmpResult.fromIp
+                  << ": bytes=" << icmp.payload.size()
+                  << " time=" << ms << "ms"
+                  << " TTL=" << lastIcmpResult.ttl << "\n";
+    } else if (lastIcmpResult.valid && lastIcmpResult.isUnreachable) {
+        std::cout << "[" << name << "] Destination Unreachable dari "
+                  << lastIcmpResult.fromIp << "\n";
+    } else {
+        std::cout << "[" << name << "] Request timeout.\n";
+    }
+}
+
+void Host::traceroute(const std::string& dstIp, int maxHops) {
+    if (ipAddress.empty()) {
+        std::cout << "[" << name << "] Error: IP belum dikonfigurasi.\n";
+        return;
+    }
+    try { ipToBytes(dstIp); }
+    catch (std::exception& e) {
+        std::cout << "[" << name << "] IP tujuan tidak valid: " << e.what() << "\n";
+        return;
+    }
+    std::cout << "[" << name << "] Traceroute ke " << dstIp
+              << ", maks " << maxHops << " hop:\n";
+
+    static uint16_t trId = 0x1000;
+    uint16_t id = trId++;
+
+    for (int ttl = 1; ttl <= maxHops; ++ttl) {
+        auto icmp  = ICMPMessage::makeEchoRequest(id, uint16_t(ttl));
+        IPv4Packet ipPkt(myIp(), dstIp, IPPROTO_ICMP, icmp.toBytes(), uint8_t(ttl));
+
+        lastIcmpResult = {};
+        collectingIcmp = true;
+        auto t0 = std::chrono::steady_clock::now();
+        sendL3Packet(dstIp, ipPkt.toBytes());
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - t0).count();
+        collectingIcmp = false;
+
+        if (lastIcmpResult.valid) {
+            std::cout << std::right << std::setw(3) << ttl << "  "
+                      << std::left  << std::setw(20) << lastIcmpResult.fromIp
+                      << std::right << ms << " ms\n";
+            if (lastIcmpResult.isReply || lastIcmpResult.isUnreachable) break;
+        } else {
+            std::cout << std::right << std::setw(3) << ttl << "  *  (no response)\n";
+        }
+    }
+    std::cout << "[" << name << "] Traceroute selesai.\n";
 }
 
 void Host::invalidateArpCache() {
