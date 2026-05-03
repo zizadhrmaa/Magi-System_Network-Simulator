@@ -1,48 +1,81 @@
-# MAGI System: OSI Layer Network Simulator
+# Magi System — OSI Layer Network Simulator
 
-***(Silahkan merombak file README.md ini sepuasnya kalian)***
+> IF2230 Jaringan Komputer — Tugas Besar  
+> "God's in his heaven, all's right with the world."
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/TomaszRewak/MAGI/master/examples/example_1.gif" width=800/>
-</p>
+## Deskripsi
+Simulator jaringan OSI layer yang dibangun dari nol menggunakan C++17, tanpa library jaringan bawaan. Mensimulasikan stack protokol lengkap dari Layer 2 hingga Layer 7.
 
-**STATUS: DARURAT LEVEL 1 (SITUASI MERAH)**
+## Prerequisites
+- g++ dengan dukungan C++17 (`g++ --version`)
+- make
 
-**LOKASI: Markas Besar NERV, Tokyo-3 (Geofront)**
+## Cara Build & Menjalankan
 
-Malaikat ke-11, Ireul, telah menginfeksi dan menghancurkan seluruh protokol komunikasi standar NERV. Komandan Ikari telah memberikan mandat mutlak: kru teknis elit Divisi Jaringan harus membangun kembali seluruh sistem komunikasi MAGI dari titik nol. Kehancuran Tokyo-3 menanti jika ada satu *bit* saja yang salah dalam implementasi ini.
+```bash
+# Build dan jalankan langsung
+make run
 
-## Prerequisites & Setup
+# Build dulu, lalu jalankan dengan topologi awal
+make
+./magi topology.json
+```
 
-* **Bahasa Pemrograman:** [Isi dengan bahasa pilihan kelompok Anda, e.g., Python, C++, Go].
-* Pilihan bahasa pemrograman memengaruhi *Language Multiplier* pada penilaian akhir.
-* Penggunaan *Large Language Models* (LLM) diizinkan sebagai asisten belajar, namun setiap baris kode wajib dipahami seutuhnya.
-* Gagal menjelaskan alur eksekusi saat demonstrasi akan dianggap sebagai plagiarisme.
-* **DILARANG** menggunakan API jaringan bawaan sistem operasi atau *library* simulasi jaringan pihak ketiga.
+## Perintah CLI
 
-## Cara Menjalankan Program
+```
+Magi> create host H1           # Buat host baru
+Magi> create switch SW1        # Buat switch
+Magi> create router R1         # Buat router
+Magi> link H1 SW1:1 10         # Sambungkan H1 ke SW1:Port1, delay=10ms
+Magi> link SW1:24 R1:1 5       # Sambungkan SW1:Port24 ke R1:Port1, delay=5ms
+Magi> topology                 # Tampilkan topologi aktif
+Magi> save mynet.json          # Simpan ke JSON
+Magi> load mynet.json          # Muat dari JSON
+Magi> unlink H1 SW1:1          # Putuskan sambungan
+Magi> help                     # Daftar semua perintah
+Magi> exit                     # Keluar
+```
 
-* [Jelaskan langkah-langkah instalasi *dependencies* jika ada kelompok Anda menggunakan *library* eksternal khusus untuk antarmuka/visualisasi]
-* Simulator diwajibkan menyediakan sebuah `Makefile` atau skrip `run.sh` di *root repository*.
-* Asisten hanya akan mengeksekusi perintah `make run` atau `./run.sh` untuk memulai CLI Simulator.
-* Program tidak boleh berhenti secara otomatis, melainkan harus masuk ke mode *interactive prompt* (contoh: `Magi>`) untuk memuat konfigurasi JSON dan menerima instruksi jaringan.
+## Struktur Direktori
 
-## Daftar Periksa Pencapaian (Milestones)
+```
+├── include/
+│   ├── json_minimal.hpp        # JSON parser/serializer (header-only)
+│   ├── cli.hpp
+│   └── milestone0/
+│       ├── packet.hpp          # Abstract Packet base class
+│       ├── node.hpp            # Node base class
+│       ├── interface.hpp       # Interface (port) class
+│       ├── link.hpp            # Link (kabel virtual)
+│       └── simulator.hpp       # Manajemen topologi
+├── src/
+│   ├── main.cpp
+│   ├── cli.cpp
+│   └── milestone0/
+│       ├── node.cpp
+│       ├── interface.cpp
+│       ├── link.cpp
+│       └── simulator.cpp
+├── topology.json               # Contoh konfigurasi topologi
+├── Makefile
+└── README.md
+```
 
-Centang (*checklist*) kotak di bawah ini sesuai dengan *layer* yang telah kelompok kalian selesaikan:
+## Milestone Progress
 
-* [ ] **Milestone 0: Fondasi Simulasi** - Pembuatan kelas fisik (*Interface*, *Link*), struktur dasar *Packet* yang mendukung konversi ke *byte* mentah, dan memuat topologi JSON.
-* [ ] **Milestone 1: Data Link Layer (L2)** - Implementasi *Ethernet Frame*, logika *Switching* (*VLAN-aware*), dan antrean IP Packet menggunakan *ARP Cache*.
-* [ ] **Milestone 2: Network Layer (L3)** - Implementasi resolusi *Longest Prefix Match Routing*, *Inter-VLAN Routing*, modifikasi parameter TTL, kalkulasi *Checksum* IPv4, dan pengiriman *ICMP Error Messages*.
-* [ ] **Milestone 3: Transport Layer (L4)** - Penyusunan *State Machine* TCP (*3-Way Handshake*, *Receive Buffers*, *4-Way Teardown*), protokol UDP, dan kalkulasi *Pseudo-Header*.
-* [ ] **Milestone 4: Application Layer (L7)** - Pembuatan *Wrapper API* `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
-* [ ] **Milestone 5: Fitur Bonus** - [Sebutkan fitur lanjutan yang kelompok Anda targetkan, misal: *Topology Visualizer*, *IP Fragmentation*, *ACL*, *NAT/PAT*, *RIPv2*, atau *Asynchronous Engine*].
+- [x] **Milestone 0** — Fondasi: Packet, Node, Interface, Link, CLI, JSON save/load
+- [ ] Milestone 1 — Data Link Layer (Ethernet, ARP, Switch, VLAN)
+- [ ] Milestone 2 — Network Layer (IPv4, ICMP, Routing)
+- [ ] Milestone 3 — Transport Layer (TCP State Machine, UDP)
+- [ ] Milestone 4 — Application Layer (Socket API, DHCP, DNS, HTTP)
 
 ## Pembagian Tugas
 
-[Deskripsikan dengan jelas anggota kelompok dan *milestone* yang mereka kerjakan, ini wajib diisi sesuai instruksi pengumpulan repositori.]
-
-* **Anggota 1 (NIM):** [Bagian yang dikerjakan]
-* **Anggota 2 (NIM):** [Bagian yang dikerjakan]
-* **Anggota 3 (NIM):** [Bagian yang dikerjakan]
-* **Anggota 4/5 (NIM):** [Bagian yang dikerjakan]
+| Nama | NIM |
+| Aziza Dharma Putri | 13524017 |
+| Ahmad Zaky Robbani | 13524045 | 
+| Marcel Luther Sitorus | 13524063 | 
+| Alya Nur Rahmah | 13524081 | 
+## Bahasa
+C++17 

@@ -1,0 +1,36 @@
+CXX      := g++
+CXXFLAGS := -std=c++17 -Wall -Wextra -Iinclude
+TARGET   := magi
+
+SRCS := src/main.cpp \
+        src/cli.cpp \
+        src/milestone0/node.cpp \
+        src/milestone0/interface.cpp \
+        src/milestone0/link.cpp \
+        src/milestone0/simulator.cpp
+
+OBJS := $(SRCS:.cpp=.o)
+
+.PHONY: all run clean help
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	$(CXX) $(CXXFLAGS) -o $@ $^
+	@echo "Build sukses: ./$(TARGET)"
+
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) -c -o $@ $<
+
+run: all
+	./$(TARGET)
+
+clean:
+	find src -name "*.o" -delete
+	rm -f $(TARGET)
+	@echo "Cleaned."
+
+help:
+	@echo "make        — Build simulator"
+	@echo "make run    — Build dan jalankan"
+	@echo "make clean  — Hapus file build"
