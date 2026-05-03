@@ -4,8 +4,11 @@
 #include "milestone1/ethernet.hpp"
 #include "milestone2/ipv4.hpp"
 #include "milestone2/icmp.hpp"
+#include "milestone3/tcp_socket.hpp"
+#include "milestone3/udp.hpp"
 #include <string>
 #include <vector>
+#include <map>
 #include <cstdint>
 
 class Host : public Node {
@@ -13,16 +16,18 @@ public:
     ARPCache arpCache;
 
     struct IcmpResult {
-        bool        valid        = false;
-        bool        isReply      = false;
-        bool        isExceeded   = false;
-        bool        isUnreachable= false;
+        bool        valid         = false;
+        bool        isReply       = false;
+        bool        isExceeded    = false;
+        bool        isUnreachable = false;
         std::string fromIp;
-        int         ttl          = 0;
-        uint16_t    seq          = 0;
+        int         ttl           = 0;
+        uint16_t    seq           = 0;
     };
     IcmpResult lastIcmpResult;
     bool       collectingIcmp = false;
+
+    std::map<uint16_t, TCPSocket> tcpSockets;
 
     explicit Host(const std::string& name);
 
@@ -33,10 +38,14 @@ public:
     void invalidateArpCache();
     void ping(const std::string& dstIp);
     void traceroute(const std::string& dstIp, int maxHops = 30);
+    void tcpConnect(const std::string& dstIp, uint16_t dstPort);
+    void tcpListen(uint16_t port);
 
 private:
-    Interface*  getOutInterface()              const;
-    std::string myIp()                         const;
+    static uint16_t nextEphemeralPort_;
+
+    Interface*  getOutInterface()                   const;
+    std::string myIp()                              const;
     bool        isLocalSubnet(const std::string& ip) const;
     std::string resolveNextHop(const std::string& ip) const;
 
@@ -45,6 +54,8 @@ private:
     void processArp(const ARPMessage& arp);
     void processIPv4(const EthernetFrame& frame);
     void processICMP(const std::string& srcIp, const ICMPMessage& icmp, int ttl);
+    void processTCP(const std::string& srcIp, const TCPSegment& seg);
     void sendFrame(const std::string& dstMac, uint16_t etherType,
                    const std::vector<uint8_t>& payload);
+    void sendTCPSegment(const std::string& dstIp, const TCPSegment& seg);
 };

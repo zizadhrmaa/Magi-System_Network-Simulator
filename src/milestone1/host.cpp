@@ -100,6 +100,13 @@ void Host::processIPv4(const EthernetFrame& frame) {
         } catch (std::exception& e) {
             std::cout << "[" << name << "] ICMP error: " << e.what() << "\n";
         }
+    } else if (ip.protocol == IPPROTO_TCP) {
+        try {
+            auto seg = TCPSegment::decode(ip.payload);
+            processTCP(ip.srcIp, seg);
+        } catch (std::exception& e) {
+            std::cout << "[" << name << "] TCP error: " << e.what() << "\n";
+        }
     }
 }
 
@@ -239,4 +246,80 @@ void Host::showArpCache() const {
     std::cout << "\n=== ARP Cache: " << name << " ===\n";
     arpCache.print();
     std::cout << "==============================\n\n";
+}
+
+uint16_t Host::nextEphemeralPort_ = 49152;
+
+void Host::sendTCPSegment(const std::string& dstIp, const TCPSegment& seg) {
+    auto raw = seg.toBytes();
+    uint16_t cs = TCPSegment::calcChecksum(myIp(), dstIp, raw);
+    raw[16] = (cs >> 8) & 0xFF;
+    raw[17] = cs & 0xFF;
+    IPv4Packet ip(myIp(), dstIp, IPPROTO_TCP, raw);
+    sendL3Packet(dstIp, ip.toBytes());
+}
+
+void Host::processTCP(const std::string& srcIp, const TCPSegment& seg) {
+    auto it = tcpSockets.find(seg.dstPort);
+    if (it == tcpSockets.end()) {
+        std::cout << "[" << name << "] TCP: port " << seg.dstPort
+                  << " tidak ada — segmen diabaikan.\n";
+        return;
+    }
+    TCPSocket& sock = it->second;
+    if (sock.state == TCPState::LISTEN) {
+        sock.remoteIp   = srcIp;
+        sock.remotePort = seg.srcPort;
+        sock.sendFn = [this, srcIp](const TCPSegment& s) {
+            sendTCPSegment(srcIp, s);
+        };
+    }
+    sock.handleSegment(seg);
+}
+
+void Host::tcpConnect(const std::string& dstIp, uint16_t dstPort) {
+    if (ipAddress.empty()) {
+        std::cout << "[" << name << "] Error: IP belum dikonfigurasi.\n";
+        return;
+    }
+    uint16_t srcPort = nextEphemeralPort_++;
+    std::cout << "[" << name << "] TCP Connect ke " << dstIp << ":" << dstPort
+              << " dari port " << srcPort << "\n";
+
+    TCPSocket& sock = tcpSockets[srcPort];
+    sock.localIp    = myIp();
+    sock.localPort  = srcPort;
+    sock.remoteIp   = dstIp;
+    sock.remotePort = dstPort;
+    sock.sendFn     = [this, dstIp](const TCPSegment& s) {
+        sendTCPSegment(dstIp, s);
+    };
+
+    sock.connect(myIp(), srcPort, dstIp, dstPort);
+
+    if (sock.isEstablished()) {
+        std::cout << "[" << name << "] 3-Way Handshake berhasil — ESTABLISHED\n";
+        sock.close();
+        std::cout << "[" << name << "] 4-Way Teardown selesai.\n";
+    } else {
+        std::cout << "[" << name << "] TCP Connect: handshake tidak selesai"
+                  << " (state=" << tcpStateName(sock.state) << ")\n";
+    }
+    tcpSockets.erase(srcPort);
+}
+
+void Host::tcpListen(uint16_t port) {
+    if (ipAddress.empty()) {
+        std::cout << "[" << name << "] Error: IP belum dikonfigurasi.\n";
+        return;
+    }
+    if (tcpSockets.count(port)) {
+        std::cout << "[" << name << "] Port " << port << " sudah digunakan.\n";
+        return;
+    }
+    TCPSocket& sock = tcpSockets[port];
+    sock.localIp   = myIp();
+    sock.localPort = port;
+    sock.listen(myIp(), port);
+    std::cout << "[" << name << "] TCP: mendengarkan di port " << port << "\n";
 }
