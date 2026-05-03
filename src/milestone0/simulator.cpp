@@ -1,5 +1,8 @@
 #include "milestone0/simulator.hpp"
 #include "milestone0/interface.hpp"
+#include "milestone1/host.hpp"
+#include "milestone1/switch.hpp"
+#include "milestone1/router.hpp"
 #include "json_minimal.hpp"
 
 #include <iostream>
@@ -12,10 +15,11 @@ Simulator& Simulator::getInstance() {
     static Simulator instance;
     return instance;
 }
+
 std::pair<std::string, int> Simulator::parseEndpoint(const std::string& ep) const {
     auto pos = ep.find(':');
     if (pos == std::string::npos) {
-        return {ep, -1};  
+        return {ep, -1};
     }
     std::string nodeName = ep.substr(0, pos);
     int port = -1;
@@ -35,17 +39,16 @@ std::shared_ptr<Node> Simulator::createNode(const std::string& typeStr,
         return nullptr;
     }
 
-    NodeType type;
-    if      (typeStr == "host")   type = NodeType::HOST;
-    else if (typeStr == "switch") type = NodeType::SWITCH;
-    else if (typeStr == "router") type = NodeType::ROUTER;
+    std::shared_ptr<Node> node;
+    if      (typeStr == "host")   node = std::make_shared<Host>(name);
+    else if (typeStr == "switch") node = std::make_shared<Switch>(name);
+    else if (typeStr == "router") node = std::make_shared<Router>(name);
     else {
         std::cout << "Error: Tipe tidak valid '" << typeStr
                   << "'. Gunakan: host | switch | router\n";
         return nullptr;
     }
 
-    auto node = std::make_shared<Node>(name, type);
     nodes[name] = node;
     std::cout << "[Simulator] Node " << typeStr << " '" << name << "' berhasil dibuat.\n";
     return node;
@@ -67,6 +70,7 @@ bool Simulator::linkDevices(const std::string& ep1, const std::string& ep2, int 
     auto node1 = getNode(name1);
     auto node2 = getNode(name2);
     if (!node1 || !node2) return false;
+
 
     if (port1 < 0) port1 = node1->getNextPort();
     if (port2 < 0) port2 = node2->getNextPort();
@@ -105,6 +109,8 @@ bool Simulator::unlinkDevices(const std::string& ep1, const std::string& ep2) {
 
         Interface* a = lk->interfaceA;
         Interface* b = lk->interfaceB;
+
+
         auto matches = [&](Interface* x, const std::string& n, int p) {
             auto xn = x->getNode();
             return xn && xn->name == n && (p < 0 || x->portNumber == p);
@@ -120,6 +126,21 @@ bool Simulator::unlinkDevices(const std::string& ep1, const std::string& ep2) {
                       << (an ? an->name : "?") << ":Port" << a->portNumber
                       << " <--> "
                       << (bn ? bn->name : "?") << ":Port" << b->portNumber << "\n";
+
+            if (an && an->type == NodeType::SWITCH)
+                if (auto sw = std::dynamic_pointer_cast<Switch>(an))
+                    sw->clearPort(a->portNumber);
+            if (bn && bn->type == NodeType::SWITCH)
+                if (auto sw = std::dynamic_pointer_cast<Switch>(bn))
+                    sw->clearPort(b->portNumber);
+
+            if (an && an->type == NodeType::HOST)
+                if (auto host = std::dynamic_pointer_cast<Host>(an))
+                    host->invalidateArpCache();
+            if (bn && bn->type == NodeType::HOST)
+                if (auto host = std::dynamic_pointer_cast<Host>(bn))
+                    host->invalidateArpCache();
+
             lk->disconnect();
             links.erase(it);
             return true;
@@ -210,6 +231,9 @@ bool Simulator::save(const std::string& filename) const {
             }
             n["interfaces"] = ifaceArr;
 
+
+
+
             Json rtArr(Json::Array{});
             for (auto& entry : node->routingTable) {
                 Json re(Json::Object{});
@@ -222,6 +246,7 @@ bool Simulator::save(const std::string& filename) const {
             routers.push_back(n);
         }
     }
+
 
     for (auto& lk : links) {
         if (!lk->isActive()) continue;
@@ -270,7 +295,8 @@ bool Simulator::load(const std::string& filename) {
         return false;
     }
 
-    clear();  
+    clear();
+
 
     if (root.contains("hosts")) {
         for (size_t i = 0; i < root["hosts"].size(); ++i) {
@@ -283,12 +309,14 @@ bool Simulator::load(const std::string& filename) {
         }
     }
 
+
     if (root.contains("switches")) {
         for (size_t i = 0; i < root["switches"].size(); ++i) {
             const Json& s = root["switches"][i];
             auto node = createNode("switch", s["name"].get_string());
             if (node) {
                 node->numPorts = s.contains("num_ports") ? s["num_ports"].get_int() : 0;
+
                 if (s.contains("vlans")) {
                     for (size_t j = 0; j < s["vlans"].size(); ++j) {
                         const Json& v = s["vlans"][j];
@@ -302,11 +330,14 @@ bool Simulator::load(const std::string& filename) {
         }
     }
 
+
     if (root.contains("routers")) {
         for (size_t i = 0; i < root["routers"].size(); ++i) {
             const Json& r = root["routers"][i];
             auto node = createNode("router", r["name"].get_string());
             if (!node) continue;
+
+
             if (r.contains("interfaces")) {
                 for (size_t j = 0; j < r["interfaces"].size(); ++j) {
                     const Json& iv = r["interfaces"][j];
@@ -316,6 +347,9 @@ bool Simulator::load(const std::string& filename) {
                                        ? iv["ip_address"].get_string() : "";
                 }
             }
+
+
+
 
             if (r.contains("routing_table")) {
                 for (size_t j = 0; j < r["routing_table"].size(); ++j) {
@@ -332,6 +366,7 @@ bool Simulator::load(const std::string& filename) {
             }
         }
     }
+
 
     if (root.contains("links")) {
         for (size_t i = 0; i < root["links"].size(); ++i) {
@@ -352,9 +387,12 @@ bool Simulator::load(const std::string& filename) {
 }
 
 void Simulator::clear() {
+
     for (auto& lk : links) lk->disconnect();
     links.clear();
     nodes.clear();
+
+
 
     Interface::resetCounter();
 }

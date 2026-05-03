@@ -7,11 +7,16 @@ SRCS := src/main.cpp \
         src/milestone0/node.cpp \
         src/milestone0/interface.cpp \
         src/milestone0/link.cpp \
-        src/milestone0/simulator.cpp
+        src/milestone0/simulator.cpp \
+        src/milestone1/ethernet.cpp \
+        src/milestone1/arp.cpp \
+        src/milestone1/switch.cpp \
+        src/milestone1/host.cpp \
+        src/milestone1/router.cpp
 
 OBJS := $(SRCS:.cpp=.o)
 
-.PHONY: all run clean help
+.PHONY: all run clean
 
 all: $(TARGET)
 
@@ -29,8 +34,8 @@ clean:
 	find src -name "*.o" -delete
 	rm -f $(TARGET)
 	@echo "Cleaned."
-
 help:
 	@echo "make        — Build simulator"
 	@echo "make run    — Build dan jalankan"
 	@echo "make clean  — Hapus file build"
+	@echo "make help   — Tampilkan bantuan ini"

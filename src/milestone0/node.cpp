@@ -19,12 +19,17 @@ std::shared_ptr<Interface> Node::getOrCreateInterface(int port) {
     auto it = interfaces.find(port);
     if (it != interfaces.end()) return it->second;
 
+
+
+
     auto iface = std::make_shared<Interface>(shared_from_this(), port);
     interfaces[port] = iface;
     return iface;
 }
 
 int Node::getNextPort() const {
+    for (auto& [port, iface] : interfaces)
+        if (!iface->isConnected()) return port;
     if (interfaces.empty()) return 1;
     return interfaces.rbegin()->first + 1;
 }
