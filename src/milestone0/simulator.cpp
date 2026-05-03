@@ -320,16 +320,26 @@ bool Simulator::save(const std::string& filename) const {
 
         } else if (node->type == NodeType::ROUTER) {
             Json ifaceArr(Json::Array{});
-            for (auto& [port, iface] : node->interfaces) {
-                Json iv(Json::Object{});
-                iv["port"]       = Json(port);
-                iv["ip_address"] = Json(iface->ipAddress);
-                ifaceArr.push_back(iv);
+            auto router = std::dynamic_pointer_cast<Router>(node);
+
+            if (router && !router->l3Interfaces.empty()) {
+                for (const auto& l3 : router->l3Interfaces) {
+                    Json iv(Json::Object{});
+                    iv["port"]       = Json(l3.port);
+                    iv["ip_address"] = Json(l3.ipAddress);
+                    if (l3.vlanId >= 0)
+                        iv["vlan_id"] = Json(l3.vlanId);
+                    ifaceArr.push_back(iv);
+                }
+            } else {
+                for (auto& [port, iface] : node->interfaces) {
+                    Json iv(Json::Object{});
+                    iv["port"]       = Json(port);
+                    iv["ip_address"] = Json(iface->ipAddress);
+                    ifaceArr.push_back(iv);
+                }
             }
             n["interfaces"] = ifaceArr;
-
-
-
 
             Json rtArr(Json::Array{});
             for (auto& entry : node->routingTable) {
@@ -337,6 +347,8 @@ bool Simulator::save(const std::string& filename) const {
                 re["destination"] = Json(entry.destination);
                 re["next_hop"]    = Json(entry.nextHop);
                 re["interface"]   = Json(entry.interface);
+                if (entry.vlanId >= 0)
+                    re["vlan_id"] = Json(entry.vlanId);
                 rtArr.push_back(re);
             }
             n["routing_table"] = rtArr;
@@ -435,18 +447,22 @@ bool Simulator::load(const std::string& filename) {
             if (!node) continue;
 
 
+            auto router = std::dynamic_pointer_cast<Router>(node);
             if (r.contains("interfaces")) {
                 for (size_t j = 0; j < r["interfaces"].size(); ++j) {
                     const Json& iv = r["interfaces"][j];
                     int port = iv["port"].get_int();
-                    auto iface = node->getOrCreateInterface(port);
-                    iface->ipAddress = iv.contains("ip_address")
-                                       ? iv["ip_address"].get_string() : "";
+                    std::string ip = iv.contains("ip_address")
+                                     ? iv["ip_address"].get_string() : "";
+                    int vlanId = iv.contains("vlan_id") ? iv["vlan_id"].get_int() : -1;
+                    if (router && !ip.empty()) {
+                        router->addL3Interface(port, ip, vlanId);
+                    } else {
+                        auto iface = node->getOrCreateInterface(port);
+                        iface->ipAddress = ip;
+                    }
                 }
             }
-
-
-
 
             if (r.contains("routing_table")) {
                 for (size_t j = 0; j < r["routing_table"].size(); ++j) {
@@ -458,6 +474,8 @@ bool Simulator::load(const std::string& filename) {
                                         ? re["next_hop"].get_string()    : "";
                     entry.interface   = re.contains("interface")
                                         ? re["interface"].get_int()      : -1;
+                    entry.vlanId      = re.contains("vlan_id")
+                                        ? re["vlan_id"].get_int()        : -1;
                     node->routingTable.push_back(entry);
                 }
             }

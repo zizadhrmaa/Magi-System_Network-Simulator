@@ -14,9 +14,20 @@ enum class NodeType {
 };
 
 struct RoutingEntry {
-    std::string destination; 
-    std::string nextHop;     
-    int         interface;   
+    std::string destination;
+    std::string nextHop;
+    union {
+        int interface;
+        int outInterface;
+    };
+
+    int vlanId;
+
+    RoutingEntry()
+        : destination(), nextHop(), interface(-1), vlanId(-1) {}
+
+    RoutingEntry(const std::string& dest, const std::string& hop, int iface, int vlan = -1)
+        : destination(dest), nextHop(hop), interface(iface), vlanId(vlan) {}
 };
 class Node : public std::enable_shared_from_this<Node> {
 public:

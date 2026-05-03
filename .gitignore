@@ -1,7 +1,12 @@
-# Build artifacts
 magi
 *.o
+*.d
 
-# Generated test output
 test_output.json
 output.json
+out.json
+out2.json
+
+.DS_Store
+*.swp
+*.swo
