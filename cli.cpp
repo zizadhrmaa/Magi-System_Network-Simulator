@@ -1,0 +1,224 @@
+#include "cli.hpp"
+#include "milestone0/simulator.hpp"
+#include "milestone0/node.hpp"
+#include "milestone1/host.hpp"
+#include "milestone1/switch.hpp"
+#include "milestone1/router.hpp"
+#include <iostream>
+#include <sstream>
+#include <algorithm>
+
+void CLI::printBanner() const {
+    std::cout << R"(
+  __  __    _    ____ ___
+ |  \/  |  / \  / ___|_ _|
+ | |\/| | / _ \| |  _ | |
+ | |  | |/ ___ \ |_| || |
+ |_|  |_/_/   \_\____|___|
+  OSI Layer Network Simulator
+  Ketik 'help' untuk daftar perintah.
+)";
+}
+
+void CLI::run() {
+    printBanner();
+    std::string line;
+    while (running_) {
+        std::cout << "Magi> " << std::flush;
+        if (!std::getline(std::cin, line)) { std::cout << "\n"; break; }
+        size_t start = line.find_first_not_of(" \t\r\n");
+        size_t end   = line.find_last_not_of(" \t\r\n");
+        if (start == std::string::npos) continue;
+        line = line.substr(start, end - start + 1);
+        processCommand(line);
+    }
+    std::cout << "[Magi] Simulator dimatikan. God's in his heaven...\n";
+}
+
+std::vector<std::string> CLI::tokenize(const std::string& line) const {
+    std::vector<std::string> tokens;
+    std::istringstream iss(line);
+    std::string tok;
+    while (iss >> tok) tokens.push_back(tok);
+    return tokens;
+}
+
+void CLI::processCommand(const std::string& line) {
+    auto args = tokenize(line);
+    if (args.empty()) return;
+
+    std::string cmd = args[0];
+    std::transform(cmd.begin(), cmd.end(), cmd.begin(), ::tolower);
+
+    if      (cmd == "create")               { cmdCreate(args);   return; }
+    else if (cmd == "link")                 { cmdLink(args);     return; }
+    else if (cmd == "unlink")               { cmdUnlink(args);   return; }
+    else if (cmd == "topology")             { cmdTopology(args); return; }
+    else if (cmd == "save")                 { cmdSave(args);     return; }
+    else if (cmd == "load")                 { cmdLoad(args);     return; }
+    else if (cmd == "help" || cmd == "?")   { cmdHelp();         return; }
+    else if (cmd == "exit" || cmd == "quit"){ running_ = false;  return; }
+
+    static const std::vector<std::string> nodeSubcmds = {
+        "ping", "traceroute", "tcp_connect", "http_get", "http_server",
+        "dhcp_discover", "route", "mac", "arp"
+    };
+
+    auto& nodes = Simulator::getInstance().nodes;
+    auto nodeIt = nodes.find(args[0]);
+    bool isKnownNode = (nodeIt != nodes.end());
+
+    if (args.size() >= 2) {
+        std::string subcmd = args[1];
+        std::transform(subcmd.begin(), subcmd.end(), subcmd.begin(), ::tolower);
+        bool isNodeSubcmd = std::find(nodeSubcmds.begin(), nodeSubcmds.end(), subcmd)
+                            != nodeSubcmds.end();
+
+        if (isKnownNode) {
+            auto& node = nodeIt->second;
+
+            if (node->type == NodeType::HOST) {
+                auto host = std::dynamic_pointer_cast<Host>(node);
+                if (!host) { std::cout << "Error: node bukan Host.\n"; return; }
+                if (subcmd == "ping") {
+                    if (args.size() < 3) { std::cout << "Penggunaan: <host> ping <ip>\n"; return; }
+                    host->ping(args[2]);
+                } else if (subcmd == "traceroute") {
+                    if (args.size() < 3) { std::cout << "Penggunaan: <host> traceroute <ip>\n"; return; }
+                    host->traceroute(args[2]);
+                } else if (subcmd == "arp") {
+                    host->showArpCache();
+                } else if (subcmd == "tcp_connect") {
+                    if (args.size() < 4) { std::cout << "Penggunaan: <host> tcp_connect <ip> <port>\n"; return; }
+                    try {
+                        uint16_t port = uint16_t(std::stoi(args[3]));
+                        host->tcpConnect(args[2], port);
+                    } catch (...) {
+                        std::cout << "Error: port harus angka valid.\n";
+                    }
+                } else if (subcmd == "tcp_listen") {
+                    if (args.size() < 3) { std::cout << "Penggunaan: <host> tcp_listen <port>\n"; return; }
+                    try {
+                        uint16_t port = uint16_t(std::stoi(args[2]));
+                        host->tcpListen(port);
+                    } catch (...) {
+                        std::cout << "Error: port harus angka valid.\n";
+                    }
+                } else if (subcmd == "http_get") {
+                    std::cout << "[Stub] http_get tersedia di Milestone 4+.\n";
+                } else if (subcmd == "http_server") {
+                    std::cout << "[Stub] http_server tersedia di Milestone 4+.\n";
+                } else if (subcmd == "dhcp_discover") {
+                    std::cout << "[Stub] dhcp_discover tersedia di Milestone 4+.\n";
+                } else {
+                    std::cout << "Error: subperintah '" << subcmd << "' tidak dikenal untuk host.\n";
+                }
+
+            } else if (node->type == NodeType::SWITCH) {
+                auto sw = std::dynamic_pointer_cast<Switch>(node);
+                if (!sw) { std::cout << "Error: node bukan Switch.\n"; return; }
+                if (subcmd == "mac") sw->showMacTable();
+                else std::cout << "Error: subperintah '" << subcmd << "' tidak dikenal untuk switch.\n";
+
+            } else if (node->type == NodeType::ROUTER) {
+                auto router = std::dynamic_pointer_cast<Router>(node);
+                if (!router) { std::cout << "Error: node bukan Router.\n"; return; }
+                if      (subcmd == "route") router->showRoutingTable();
+                else if (subcmd == "arp")   router->showArpCache();
+                else std::cout << "Error: subperintah '" << subcmd << "' tidak dikenal untuk router.\n";
+            }
+            return;
+        }
+
+        if (isNodeSubcmd) {
+            std::cout << "Error: Node '" << args[0] << "' tidak ditemukan.\n"
+                      << "       Gunakan 'topology' untuk melihat daftar node aktif.\n";
+            return;
+        }
+    }
+
+    if (isKnownNode) {
+        std::cout << "Error: Perintah tidak lengkap untuk node '" << args[0] << "'.\n"
+                  << "       Contoh: " << args[0] << " ping <ip>\n";
+        return;
+    }
+
+    std::cout << "Error: Perintah tidak dikenal '" << args[0]
+              << "'. Ketik 'help' untuk daftar perintah.\n";
+}
+
+void CLI::cmdCreate(const std::vector<std::string>& args) {
+    if (args.size() < 3) { std::cout << "Penggunaan: create <host|switch|router> <nama>\n"; return; }
+    Simulator::getInstance().createNode(args[1], args[2]);
+}
+
+void CLI::cmdLink(const std::vector<std::string>& args) {
+    if (args.size() < 3) { std::cout << "Penggunaan: link <dev1>[:<port>] <dev2>[:<port>] [delay_ms]\n"; return; }
+    int delay = 0;
+    if (args.size() >= 4) {
+        try {
+            size_t parsed = 0;
+            delay = std::stoi(args[3], &parsed);
+            if (parsed != args[3].size()) {
+                std::cout << "Error: delay_ms harus angka bulat non-negatif.\n";
+                return;
+            }
+        } catch (...) {
+            std::cout << "Error: delay_ms harus angka bulat non-negatif.\n";
+            return;
+        }
+        if (delay < 0) {
+            std::cout << "Error: delay_ms tidak boleh negatif.\n";
+            return;
+        }
+    }
+    Simulator::getInstance().linkDevices(args[1], args[2], delay);
+}
+
+void CLI::cmdUnlink(const std::vector<std::string>& args) {
+    if (args.size() < 3) { std::cout << "Penggunaan: unlink <dev1>[:<port>] <dev2>[:<port>]\n"; return; }
+    Simulator::getInstance().unlinkDevices(args[1], args[2]);
+}
+
+void CLI::cmdTopology(const std::vector<std::string>& args) {
+    (void)args;
+    Simulator::getInstance().printTopology();
+}
+
+void CLI::cmdSave(const std::vector<std::string>& args) {
+    Simulator::getInstance().save(args.size() >= 2 ? args[1] : "topology.json");
+}
+
+void CLI::cmdLoad(const std::vector<std::string>& args) {
+    Simulator::getInstance().load(args.size() >= 2 ? args[1] : "topology.json");
+}
+
+void CLI::cmdHelp() {
+    std::cout << R"(
+=== Perintah Magi System ===
+
+Manajemen Topologi:
+  create <host|switch|router> <nama>
+  link   <dev1>[:<port>] <dev2>[:<port>] [delay_ms]
+  unlink <dev1>[:<port>] <dev2>[:<port>]
+  topology
+  save   [file.json]
+  load   [file.json]
+
+Milestone 1 (L2):
+  <host>   ping <ip>
+  <host>   arp
+  <switch> mac
+
+Milestone 2+ (stub):
+  <host>   traceroute <ip>
+  <host>   tcp_connect <ip> <port>
+  <host>   http_get <url>
+  <host>   http_server start [file]
+  <host>   dhcp_discover
+  <router> route
+  <router> arp
+
+  exit / quit
+)";
+}
