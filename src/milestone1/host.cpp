@@ -107,6 +107,13 @@ void Host::processIPv4(const EthernetFrame& frame) {
         } catch (std::exception& e) {
             std::cout << "[" << name << "] TCP error: " << e.what() << "\n";
         }
+    } else if (ip.protocol == IPPROTO_UDP) {
+        try {
+            auto seg = UDPSegment::decode(ip.payload);
+            processUDP(ip.srcIp, seg);
+        } catch (std::exception& e) {
+            std::cout << "[" << name << "] UDP error: " << e.what() << "\n";
+        }
     }
 }
 
@@ -275,6 +282,20 @@ void Host::processTCP(const std::string& srcIp, const TCPSegment& seg) {
         };
     }
     sock.handleSegment(seg);
+}
+
+void Host::processUDP(const std::string& srcIp, const UDPSegment& seg) {
+    auto it = udpSockets.find(seg.dstPort);
+    if (it == udpSockets.end()) {
+        std::cout << "[" << name << "] UDP: port " << seg.dstPort
+                  << " tidak ada - datagram diabaikan.\n";
+        return;
+    }
+
+    it->second.push_back({srcIp, seg.srcPort, seg.payload});
+    std::cout << "[" << name << "] UDP: menerima " << seg.payload.size()
+              << " bytes dari " << srcIp << ":" << seg.srcPort
+              << " di port " << seg.dstPort << "\n";
 }
 
 void Host::tcpConnect(const std::string& dstIp, uint16_t dstPort) {

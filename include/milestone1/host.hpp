@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <deque>
 #include <cstdint>
 
 class Host : public Node {
@@ -28,6 +29,12 @@ public:
     bool       collectingIcmp = false;
 
     std::map<uint16_t, TCPSocket> tcpSockets;
+    struct UdpDatagram {
+        std::string srcIp;
+        uint16_t    srcPort = 0;
+        std::vector<uint8_t> payload;
+    };
+    std::map<uint16_t, std::deque<UdpDatagram>> udpSockets;
 
     explicit Host(const std::string& name);
 
@@ -55,6 +62,7 @@ private:
     void processIPv4(const EthernetFrame& frame);
     void processICMP(const std::string& srcIp, const ICMPMessage& icmp, int ttl);
     void processTCP(const std::string& srcIp, const TCPSegment& seg);
+    void processUDP(const std::string& srcIp, const UDPSegment& seg);
     void sendFrame(const std::string& dstMac, uint16_t etherType,
                    const std::vector<uint8_t>& payload);
     void sendTCPSegment(const std::string& dstIp, const TCPSegment& seg);
