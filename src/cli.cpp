@@ -60,7 +60,7 @@ void CLI::processCommand(const std::string& line) {
     else if (cmd == "exit" || cmd == "quit"){ running_ = false;  return; }
 
     static const std::vector<std::string> nodeSubcmds = {
-        "ping", "traceroute", "tcp_connect", "http_get", "http_server",
+        "ping", "traceroute", "tcp_connect", "tcp_close", "http_get", "http_server",
         "dhcp_discover", "route", "mac", "arp"
     };
 
@@ -93,6 +93,14 @@ void CLI::processCommand(const std::string& line) {
                     try {
                         uint16_t port = uint16_t(std::stoi(args[3]));
                         host->tcpConnect(args[2], port);
+                    } catch (...) {
+                        std::cout << "Error: port harus angka valid.\n";
+                    }
+                } else if (subcmd == "tcp_close") {
+                    if (args.size() < 3) { std::cout << "Penggunaan: <host> tcp_close <local_port>\n"; return; }
+                    try {
+                        uint16_t port = uint16_t(std::stoi(args[2]));
+                        host->tcpClose(port);
                     } catch (...) {
                         std::cout << "Error: port harus angka valid.\n";
                     }
@@ -213,6 +221,7 @@ Milestone 1 (L2):
 Milestone 2+ (stub):
   <host>   traceroute <ip>
   <host>   tcp_connect <ip> <port>
+  <host>   tcp_close <local_port>
   <host>   http_get <url>
   <host>   http_server start [file]
   <host>   dhcp_discover
