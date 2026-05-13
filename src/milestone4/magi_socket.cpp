@@ -9,16 +9,6 @@
 uint16_t MagiSocket::nextEphemeralPort_ = 49152;
 
 namespace {
-void sendTcpSegment(Host& host, const std::string& dstIp, const TCPSegment& seg) {
-    auto raw = seg.toBytes();
-    uint16_t checksum = TCPSegment::calcChecksum(ipFromCidr(host.ipAddress), dstIp, raw);
-    raw[16] = (checksum >> 8) & 0xFF;
-    raw[17] = checksum & 0xFF;
-
-    IPv4Packet ip(ipFromCidr(host.ipAddress), dstIp, IPPROTO_TCP, raw);
-    host.sendL3Packet(dstIp, ip.toBytes());
-}
-
 void sendUdpSegment(Host& host, const std::string& srcIp, uint16_t srcPort,
                     const std::string& dstIp, uint16_t dstPort,
                     const std::vector<uint8_t>& payload) {
@@ -93,7 +83,7 @@ void MagiSocket::listen(uint8_t backlog) {
 
     TCPSocket& sock = host_->tcpSockets[localPort_];
     sock.sendFn = [host = host_, dstIp = remoteIp_](const TCPSegment& seg) {
-        if (!dstIp.empty()) sendTcpSegment(*host, dstIp, seg);
+        if (!dstIp.empty()) host->sendTCPSegment(dstIp, seg);
     };
     sock.listen(localIp_, localPort_);
 
@@ -136,20 +126,7 @@ void MagiSocket::connect(std::string ip, uint16_t port) {
         return;
     }
 
-    if (host_->tcpSockets.count(localPort_))
-        throw std::runtime_error("port TCP sudah digunakan");
-
-    TCPSocket& sock = host_->tcpSockets[localPort_];
-    sock.localIp = localIp_;
-    sock.localPort = localPort_;
-    sock.remoteIp = remoteIp_;
-    sock.remotePort = remotePort_;
-    sock.sendFn = [host = host_, dstIp = remoteIp_](const TCPSegment& seg) {
-        sendTcpSegment(*host, dstIp, seg);
-    };
-
-    sock.connect(localIp_, localPort_, remoteIp_, remotePort_);
-    connected_ = sock.isEstablished();
+    connected_ = host_->tcpConnect(remoteIp_, remotePort_, localPort_) != 0;
     if (!connected_)
         throw std::runtime_error("handshake TCP belum selesai");
 }
@@ -201,11 +178,7 @@ void MagiSocket::close() {
 
     if (host_ && bound_) {
         if (type_ == SOCK_STREAM) {
-            auto it = host_->tcpSockets.find(localPort_);
-            if (it != host_->tcpSockets.end()) {
-                it->second.close();
-                host_->tcpSockets.erase(it);
-            }
+            host_->tcpClose(localPort_);
         } else {
             host_->udpSockets.erase(localPort_);
         }
