@@ -45,8 +45,10 @@ public:
     void invalidateArpCache();
     void ping(const std::string& dstIp);
     void traceroute(const std::string& dstIp, int maxHops = 30);
-    void tcpConnect(const std::string& dstIp, uint16_t dstPort);
+    uint16_t tcpConnect(const std::string& dstIp, uint16_t dstPort, uint16_t srcPort = 0);
     void tcpListen(uint16_t port);
+    void tcpClose(uint16_t localPort);
+    void sendTCPSegment(const std::string& dstIp, const TCPSegment& seg);
 
 private:
     static uint16_t nextEphemeralPort_;
@@ -65,5 +67,4 @@ private:
     void processUDP(const std::string& srcIp, const UDPSegment& seg);
     void sendFrame(const std::string& dstMac, uint16_t etherType,
                    const std::vector<uint8_t>& payload);
-    void sendTCPSegment(const std::string& dstIp, const TCPSegment& seg);
 };
