@@ -107,6 +107,13 @@ void Host::processIPv4(const EthernetFrame& frame) {
         } catch (std::exception& e) {
             std::cout << "[" << name << "] TCP error: " << e.what() << "\n";
         }
+    } else if (ip.protocol == IPPROTO_UDP) {
+        try {
+            auto seg = UDPSegment::decode(ip.payload);
+            processUDP(ip.srcIp, seg);
+        } catch (std::exception& e) {
+            std::cout << "[" << name << "] UDP error: " << e.what() << "\n";
+        }
     }
 }
 
@@ -260,9 +267,10 @@ void Host::sendTCPSegment(const std::string& dstIp, const TCPSegment& seg) {
 }
 
 void Host::processTCP(const std::string& srcIp, const TCPSegment& seg) {
-    auto it = tcpSockets.find(seg.dstPort);
+    auto dstPort = seg.dstPort;
+    auto it = tcpSockets.find(dstPort);
     if (it == tcpSockets.end()) {
-        std::cout << "[" << name << "] TCP: port " << seg.dstPort
+        std::cout << "[" << name << "] TCP: port " << dstPort
                   << " tidak ada — segmen diabaikan.\n";
         return;
     }
@@ -275,14 +283,49 @@ void Host::processTCP(const std::string& srcIp, const TCPSegment& seg) {
         };
     }
     sock.handleSegment(seg);
+    auto it2 = tcpSockets.find(dstPort);
+    if (it2 != tcpSockets.end() && it2->second.isClosed()) {
+        tcpSockets.erase(it2);
+    }
 }
 
-void Host::tcpConnect(const std::string& dstIp, uint16_t dstPort) {
-    if (ipAddress.empty()) {
-        std::cout << "[" << name << "] Error: IP belum dikonfigurasi.\n";
+void Host::processUDP(const std::string& srcIp, const UDPSegment& seg) {
+    auto it = udpSockets.find(seg.dstPort);
+    if (it == udpSockets.end()) {
+        std::cout << "[" << name << "] UDP: port " << seg.dstPort
+                  << " tidak ada - datagram diabaikan.\n";
         return;
     }
-    uint16_t srcPort = nextEphemeralPort_++;
+
+    it->second.push_back({srcIp, seg.srcPort, seg.payload});
+    std::cout << "[" << name << "] UDP: menerima " << seg.payload.size()
+              << " bytes dari " << srcIp << ":" << seg.srcPort
+              << " di port " << seg.dstPort << "\n";
+}
+
+uint16_t Host::tcpConnect(const std::string& dstIp, uint16_t dstPort, uint16_t srcPort) {
+    if (ipAddress.empty()) {
+        std::cout << "[" << name << "] Error: IP belum dikonfigurasi.\n";
+        return 0;
+    }
+    try { ipToBytes(dstIp); }
+    catch (std::exception& e) {
+        std::cout << "[" << name << "] IP tujuan tidak valid: " << e.what() << "\n";
+        return 0;
+    }
+    if (dstPort == 0) {
+        std::cout << "[" << name << "] TCP Connect: port tujuan tidak valid.\n";
+        return 0;
+    }
+    if (srcPort == 0) {
+        do {
+            srcPort = nextEphemeralPort_++;
+            if (nextEphemeralPort_ == 0) nextEphemeralPort_ = 49152;
+        } while (srcPort < 49152 || tcpSockets.count(srcPort));
+    } else if (tcpSockets.count(srcPort)) {
+        std::cout << "[" << name << "] Port " << srcPort << " sudah digunakan.\n";
+        return 0;
+    }
     std::cout << "[" << name << "] TCP Connect ke " << dstIp << ":" << dstPort
               << " dari port " << srcPort << "\n";
 
@@ -299,13 +342,13 @@ void Host::tcpConnect(const std::string& dstIp, uint16_t dstPort) {
 
     if (sock.isEstablished()) {
         std::cout << "[" << name << "] 3-Way Handshake berhasil — ESTABLISHED\n";
-        sock.close();
-        std::cout << "[" << name << "] 4-Way Teardown selesai.\n";
+        return srcPort;
     } else {
         std::cout << "[" << name << "] TCP Connect: handshake tidak selesai"
                   << " (state=" << tcpStateName(sock.state) << ")\n";
+        tcpSockets.erase(srcPort);
+        return 0;
     }
-    tcpSockets.erase(srcPort);
 }
 
 void Host::tcpListen(uint16_t port) {
@@ -322,4 +365,37 @@ void Host::tcpListen(uint16_t port) {
     sock.localPort = port;
     sock.listen(myIp(), port);
     std::cout << "[" << name << "] TCP: mendengarkan di port " << port << "\n";
+}
+
+void Host::tcpClose(uint16_t localPort) {
+    auto it = tcpSockets.find(localPort);
+    if (it == tcpSockets.end()) {
+        std::cout << "[" << name << "] TCP Close: port " << localPort
+                  << " tidak memiliki socket.\n";
+        return;
+    }
+
+    if (it->second.state == TCPState::LISTEN || it->second.isClosed()) {
+        tcpSockets.erase(it);
+        std::cout << "[" << name << "] TCP: port " << localPort
+                  << " ditutup dan siap digunakan lagi.\n";
+        return;
+    }
+
+    it->second.close();
+    auto afterClose = tcpSockets.find(localPort);
+    if (afterClose == tcpSockets.end()) {
+        std::cout << "[" << name << "] TCP: port " << localPort
+                  << " sudah CLOSED dan siap digunakan lagi.\n";
+        return;
+    }
+
+    if (afterClose->second.isClosed()) {
+        tcpSockets.erase(afterClose);
+        std::cout << "[" << name << "] TCP: port " << localPort
+                  << " sudah CLOSED dan siap digunakan lagi.\n";
+    } else {
+        std::cout << "[" << name << "] TCP: close dimulai di port " << localPort
+                  << " (state=" << tcpStateName(afterClose->second.state) << ")\n";
+    }
 }
