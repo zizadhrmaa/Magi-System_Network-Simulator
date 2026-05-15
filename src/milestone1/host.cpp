@@ -1,4 +1,5 @@
 #include "milestone1/host.hpp"
+#include "milestone4/http.hpp"
 #include "milestone0/interface.hpp"
 #include <iostream>
 #include <iomanip>
@@ -257,40 +258,101 @@ void Host::showArpCache() const {
 
 uint16_t Host::nextEphemeralPort_ = 49152;
 
+bool Host::isTCPLocalPortUsed(uint16_t port) const {
+    if (tcpListeners.count(port)) return true;
+
+    for (const auto& entry : tcpConnections) {
+        if (entry.first.localPort == port) return true;
+    }
+
+    return false;
+}
+
+TCPSocket* Host::findTCPConnection(const TCPConnectionKey& key) {
+    auto it = tcpConnections.find(key);
+    return it == tcpConnections.end() ? nullptr : &it->second;
+}
+
+const TCPSocket* Host::findTCPConnection(const TCPConnectionKey& key) const {
+    auto it = tcpConnections.find(key);
+    return it == tcpConnections.end() ? nullptr : &it->second;
+}
+
+void Host::cleanupTCPConnectionIfDone(const TCPConnectionKey& key) {
+    auto it = tcpConnections.find(key);
+
+    if (it != tcpConnections.end() &&
+        it->second.isClosed() &&
+        it->second.recvBuffer.empty()) {
+        tcpConnections.erase(it);
+    }
+}
+
 void Host::sendTCPSegment(const std::string& dstIp, const TCPSegment& seg) {
     auto raw = seg.toBytes();
+
     uint16_t cs = TCPSegment::calcChecksum(myIp(), dstIp, raw);
     raw[16] = (cs >> 8) & 0xFF;
     raw[17] = cs & 0xFF;
+
     IPv4Packet ip(myIp(), dstIp, IPPROTO_TCP, raw);
     sendL3Packet(dstIp, ip.toBytes());
 }
 
 void Host::processTCP(const std::string& srcIp, const TCPSegment& seg) {
-    auto dstPort = seg.dstPort;
-    auto it = tcpSockets.find(dstPort);
-    if (it == tcpSockets.end()) {
-        std::cout << "[" << name << "] TCP: port " << dstPort
-                  << " tidak ada — segmen diabaikan.\n";
+    TCPConnectionKey key{myIp(), seg.dstPort, srcIp, seg.srcPort};
+
+    auto connIt = tcpConnections.find(key);
+
+    if (connIt != tcpConnections.end()) {
+        connIt->second.handleSegment(seg);
+
+        if (!seg.payload.empty()) {
+            HTTPServer::handleTCPData(*this, key);
+        }
+
+        cleanupTCPConnectionIfDone(key);
         return;
     }
-    TCPSocket& sock = it->second;
-    if (sock.state == TCPState::LISTEN) {
-        sock.remoteIp   = srcIp;
-        sock.remotePort = seg.srcPort;
-        sock.sendFn = [this, srcIp](const TCPSegment& s) {
+
+    if (seg.hasSYN() && !seg.hasACK()) {
+        auto listenerIt = tcpListeners.find(seg.dstPort);
+
+        if (listenerIt == tcpListeners.end()) {
+            std::cout << "[" << name << "] TCP: tidak ada listener di port "
+                      << seg.dstPort << " — SYN diabaikan.\n";
+            return;
+        }
+
+        std::cout << "[" << name << "] TCP: koneksi masuk "
+                  << srcIp << ":" << seg.srcPort << " -> "
+                  << myIp() << ":" << seg.dstPort << "\n";
+
+        TCPSocket& child = tcpConnections[key];
+
+        child.state      = TCPState::LISTEN;
+        child.localIp    = myIp();
+        child.localPort  = seg.dstPort;
+        child.remoteIp   = srcIp;
+        child.remotePort = seg.srcPort;
+        child.sendFn     = [this, srcIp](const TCPSegment& s) {
             sendTCPSegment(srcIp, s);
         };
+
+        child.handleSegment(seg);
+        cleanupTCPConnectionIfDone(key);
+        return;
     }
-    sock.handleSegment(seg);
-    auto it2 = tcpSockets.find(dstPort);
-    if (it2 != tcpSockets.end() && it2->second.isClosed()) {
-        tcpSockets.erase(it2);
-    }
+
+    std::cout << "[" << name << "] TCP: koneksi untuk "
+              << myIp() << ":" << seg.dstPort << " <-> "
+              << srcIp << ":" << seg.srcPort
+              << " tidak ditemukan — segmen diabaikan.\n";
 }
 
 void Host::processUDP(const std::string& srcIp, const UDPSegment& seg) {
     auto it = udpSockets.find(seg.dstPort);
+
     if (it == udpSockets.end()) {
         std::cout << "[" << name << "] UDP: port " << seg.dstPort
                   << " tidak ada - datagram diabaikan.\n";
@@ -298,6 +360,7 @@ void Host::processUDP(const std::string& srcIp, const UDPSegment& seg) {
     }
 
     it->second.push_back({srcIp, seg.srcPort, seg.payload});
+
     std::cout << "[" << name << "] UDP: menerima " << seg.payload.size()
               << " bytes dari " << srcIp << ":" << seg.srcPort
               << " di port " << seg.dstPort << "\n";
@@ -308,28 +371,37 @@ uint16_t Host::tcpConnect(const std::string& dstIp, uint16_t dstPort, uint16_t s
         std::cout << "[" << name << "] Error: IP belum dikonfigurasi.\n";
         return 0;
     }
-    try { ipToBytes(dstIp); }
-    catch (std::exception& e) {
-        std::cout << "[" << name << "] IP tujuan tidak valid: " << e.what() << "\n";
+
+    try {
+        ipToBytes(dstIp);
+    } catch (std::exception& e) {
+        std::cout << "[" << name << "] IP tujuan tidak valid: "
+                  << e.what() << "\n";
         return 0;
     }
+
     if (dstPort == 0) {
         std::cout << "[" << name << "] TCP Connect: port tujuan tidak valid.\n";
         return 0;
     }
+
     if (srcPort == 0) {
         do {
             srcPort = nextEphemeralPort_++;
             if (nextEphemeralPort_ == 0) nextEphemeralPort_ = 49152;
-        } while (srcPort < 49152 || tcpSockets.count(srcPort));
-    } else if (tcpSockets.count(srcPort)) {
+        } while (srcPort < 49152 || isTCPLocalPortUsed(srcPort));
+    } else if (isTCPLocalPortUsed(srcPort)) {
         std::cout << "[" << name << "] Port " << srcPort << " sudah digunakan.\n";
         return 0;
     }
+
+    TCPConnectionKey key{myIp(), srcPort, dstIp, dstPort};
+
     std::cout << "[" << name << "] TCP Connect ke " << dstIp << ":" << dstPort
               << " dari port " << srcPort << "\n";
 
-    TCPSocket& sock = tcpSockets[srcPort];
+    TCPSocket& sock = tcpConnections[key];
+
     sock.localIp    = myIp();
     sock.localPort  = srcPort;
     sock.remoteIp   = dstIp;
@@ -340,15 +412,22 @@ uint16_t Host::tcpConnect(const std::string& dstIp, uint16_t dstPort, uint16_t s
 
     sock.connect(myIp(), srcPort, dstIp, dstPort);
 
-    if (sock.isEstablished()) {
+    auto after = tcpConnections.find(key);
+
+    if (after != tcpConnections.end() && after->second.isEstablished()) {
         std::cout << "[" << name << "] 3-Way Handshake berhasil — ESTABLISHED\n";
         return srcPort;
-    } else {
-        std::cout << "[" << name << "] TCP Connect: handshake tidak selesai"
-                  << " (state=" << tcpStateName(sock.state) << ")\n";
-        tcpSockets.erase(srcPort);
-        return 0;
     }
+
+    std::cout << "[" << name << "] TCP Connect: handshake tidak selesai";
+
+    if (after != tcpConnections.end()) {
+        std::cout << " (state=" << tcpStateName(after->second.state) << ")";
+        tcpConnections.erase(after);
+    }
+
+    std::cout << "\n";
+    return 0;
 }
 
 void Host::tcpListen(uint16_t port) {
@@ -356,46 +435,85 @@ void Host::tcpListen(uint16_t port) {
         std::cout << "[" << name << "] Error: IP belum dikonfigurasi.\n";
         return;
     }
-    if (tcpSockets.count(port)) {
-        std::cout << "[" << name << "] Port " << port << " sudah digunakan.\n";
+
+    if (tcpListeners.count(port)) {
+        std::cout << "[" << name << "] Port " << port << " sudah LISTEN.\n";
         return;
     }
-    TCPSocket& sock = tcpSockets[port];
+
+    TCPSocket& sock = tcpListeners[port];
+
     sock.localIp   = myIp();
     sock.localPort = port;
     sock.listen(myIp(), port);
-    std::cout << "[" << name << "] TCP: mendengarkan di port " << port << "\n";
+
+    std::cout << "[" << name << "] TCP: mendengarkan di port "
+              << port << "\n";
+}
+
+void Host::tcpCloseConnection(const TCPConnectionKey& key) {
+    auto it = tcpConnections.find(key);
+
+    if (it == tcpConnections.end()) return;
+
+    if (it->second.isClosed()) {
+        if (it->second.recvBuffer.empty()) {
+            tcpConnections.erase(it);
+        }
+        return;
+    }
+
+    if (it->second.state == TCPState::ESTABLISHED) {
+        it->second.close();
+    } else if (it->second.state == TCPState::CLOSE_WAIT ||
+               it->second.state == TCPState::LAST_ACK ||
+               it->second.state == TCPState::FIN_WAIT_1 ||
+               it->second.state == TCPState::FIN_WAIT_2) {
+    }
+
+    cleanupTCPConnectionIfDone(key);
 }
 
 void Host::tcpClose(uint16_t localPort) {
-    auto it = tcpSockets.find(localPort);
-    if (it == tcpSockets.end()) {
-        std::cout << "[" << name << "] TCP Close: port " << localPort
-                  << " tidak memiliki socket.\n";
-        return;
+    bool touched = false;
+
+    auto listenerIt = tcpListeners.find(localPort);
+
+    if (listenerIt != tcpListeners.end()) {
+        tcpListeners.erase(listenerIt);
+        touched = true;
+
+        std::cout << "[" << name << "] TCP: listener port " << localPort << " ditutup.\n";
     }
 
-    if (it->second.state == TCPState::LISTEN || it->second.isClosed()) {
-        tcpSockets.erase(it);
-        std::cout << "[" << name << "] TCP: port " << localPort
-                  << " ditutup dan siap digunakan lagi.\n";
-        return;
+    std::vector<TCPConnectionKey> keysToClose;
+
+    for (const auto& entry : tcpConnections) {
+        if (entry.first.localPort == localPort) {
+            keysToClose.push_back(entry.first);
+        }
     }
 
-    it->second.close();
-    auto afterClose = tcpSockets.find(localPort);
-    if (afterClose == tcpSockets.end()) {
-        std::cout << "[" << name << "] TCP: port " << localPort
-                  << " sudah CLOSED dan siap digunakan lagi.\n";
-        return;
+    for (const auto& key : keysToClose) {
+        touched = true;
+        tcpCloseConnection(key);
+
+        std::cout << "[" << name << "] TCP: koneksi " << key.localIp << ":" << key.localPort << " <-> " << key.remoteIp << ":" << key.remotePort << " ditutup/dimulai close.\n";
     }
 
-    if (afterClose->second.isClosed()) {
-        tcpSockets.erase(afterClose);
-        std::cout << "[" << name << "] TCP: port " << localPort
-                  << " sudah CLOSED dan siap digunakan lagi.\n";
-    } else {
-        std::cout << "[" << name << "] TCP: close dimulai di port " << localPort
-                  << " (state=" << tcpStateName(afterClose->second.state) << ")\n";
+    if (!touched) {
+        std::cout << "[" << name << "] TCP Close: port " << localPort << " tidak memiliki listener/koneksi.\n";
     }
+}
+
+void Host::httpServerStart() {
+    HTTPServer::start(*this, 80);
+}
+
+void Host::httpServerStop() {
+    HTTPServer::stop(*this);
+}
+
+void Host::httpGet(const std::string& url) {
+    HTTPClient::get(*this, url);
 }
