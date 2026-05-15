@@ -65,7 +65,6 @@ void TCPSocket::handleSegment(const TCPSegment& seg) {
 
     case TCPState::LISTEN:
         if (seg.hasSYN() && !seg.hasACK()) {
-            remoteIp   = "";
             remotePort = seg.srcPort;
             seqNum     = randomISN();
             ackNum     = seg.seqNum + 1;
