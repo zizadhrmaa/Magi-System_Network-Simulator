@@ -18,7 +18,8 @@ SRCS := src/main.cpp \
         src/milestone3/tcp.cpp \
         src/milestone3/tcp_socket.cpp \
         src/milestone3/udp.cpp \
-        src/milestone4/magi_socket.cpp
+        src/milestone4/magi_socket.cpp \
+        src/milestone4/http.cpp
 
 OBJS := $(SRCS:.cpp=.o)
 
