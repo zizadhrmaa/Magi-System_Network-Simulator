@@ -11,6 +11,7 @@
 #include <map>
 #include <deque>
 #include <cstdint>
+#include <tuple>
 
 class Host : public Node {
 public:
@@ -28,7 +29,21 @@ public:
     IcmpResult lastIcmpResult;
     bool       collectingIcmp = false;
 
-    std::map<uint16_t, TCPSocket> tcpSockets;
+    struct TCPConnectionKey
+    {
+        std::string localIp;
+        uint16_t localPort = 0;
+        std::string remoteIp;
+        uint16_t remotePort = 0;
+
+        bool operator<(const TCPConnectionKey& other) const
+        {
+            return std::tie(localIp, localPort, remoteIp, remotePort) < std::tie(other.localIp, other.localPort, other.remoteIp, other.remotePort);
+        }
+    };
+
+    std::map<uint16_t, TCPSocket> tcpListeners;
+    std::map<TCPConnectionKey, TCPSocket> tcpConnections;
     struct UdpDatagram {
         std::string srcIp;
         uint16_t    srcPort = 0;
@@ -48,7 +63,16 @@ public:
     uint16_t tcpConnect(const std::string& dstIp, uint16_t dstPort, uint16_t srcPort = 0);
     void tcpListen(uint16_t port);
     void tcpClose(uint16_t localPort);
+    void tcpCloseConnection(const TCPConnectionKey& key);
     void sendTCPSegment(const std::string& dstIp, const TCPSegment& seg);
+
+    bool isTCPLocalPortUsed(uint16_t port) const;
+    TCPSocket* findTCPconnection(const TCPConnectionKey& key);
+    const TCPSocket* fintTCPConnection(const TCPConnectionKey& key) const;
+
+    void httpServerStart();
+    void httpServerStop();
+    void httpGet(const std::string& url);
 
 private:
     static uint16_t nextEphemeralPort_;
@@ -67,4 +91,6 @@ private:
     void processUDP(const std::string& srcIp, const UDPSegment& seg);
     void sendFrame(const std::string& dstMac, uint16_t etherType,
                    const std::vector<uint8_t>& payload);
+
+    void cleanupTCPConnectionIfDone(const TCPConnectionKey& key);
 };
