@@ -50,7 +50,7 @@ uint16_t MagiSocket::allocateEphemeralPort() const {
         uint16_t port = nextEphemeralPort_++;
         if (nextEphemeralPort_ == 0) nextEphemeralPort_ = 49152;
         if (port < 49152) continue;
-        if (!host_->tcpSockets.count(port) && !host_->udpSockets.count(port)) return port;
+        if (!host_->isTCPLocalPortUsed(port) && !host_->udpSockets.count(port)) return port;
     }
     throw std::runtime_error("tidak ada ephemeral port yang tersedia");
 }
@@ -62,7 +62,7 @@ void MagiSocket::bind(std::string ip, uint16_t port) {
     if (ip.empty() || ip == "0.0.0.0") ip = defaultLocalIp();
 
     ipToBytes(ip);
-    if (type_ == SOCK_STREAM && host_->tcpSockets.count(port))
+    if (type_ == SOCK_STREAM && host_->isTCPLocalPortUsed(port))
         throw std::runtime_error("port TCP sudah digunakan");
     if (type_ == SOCK_DGRAM && host_->udpSockets.count(port))
         throw std::runtime_error("port UDP sudah digunakan");
@@ -76,35 +76,54 @@ void MagiSocket::bind(std::string ip, uint16_t port) {
 
 void MagiSocket::listen(uint8_t backlog) {
     ensureOpen();
-    if (type_ != SOCK_STREAM) throw std::runtime_error("listen hanya untuk SOCK_STREAM");
-    if (!bound_) bind(defaultLocalIp(), 0);
-    if (host_->tcpSockets.count(localPort_))
-        throw std::runtime_error("port TCP sudah digunakan");
 
-    TCPSocket& sock = host_->tcpSockets[localPort_];
-    sock.sendFn = [host = host_, dstIp = remoteIp_](const TCPSegment& seg) {
-        if (!dstIp.empty()) host->sendTCPSegment(dstIp, seg);
-    };
-    sock.listen(localIp_, localPort_);
+    if (type_ != SOCK_STREAM) {
+        throw std::runtime_error("listen hanya untuk SOCK_STREAM");
+    }
 
+    if (!bound_) {
+        bind(defaultLocalIp(), 0);
+    }
+
+    if (host_->tcpListeners.count(localPort_)) {
+        throw std::runtime_error("port TCP sudah digunakan sebagai listener");
+    }
+
+    host_->tcpListen(localPort_);
     backlog_ = backlog;
     listening_ = true;
 }
 
 std::tuple<MagiSocket, std::string, uint16_t> MagiSocket::accept() {
     ensureOpen();
-    if (type_ != SOCK_STREAM) throw std::runtime_error("accept hanya untuk SOCK_STREAM");
-    if (!listening_) throw std::runtime_error("socket belum listen");
 
-    auto it = host_->tcpSockets.find(localPort_);
-    if (it == host_->tcpSockets.end() || !it->second.isEstablished())
+    if (type_ != SOCK_STREAM) {
+        throw std::runtime_error("accept hanya untuk SOCK_STREAM");
+    }
+
+    if (!listening_) {
+        throw std::runtime_error("socket belum listen");
+    }
+
+    auto it = std::find_if(
+        host_->tcpConnections.begin(),
+        host_->tcpConnections.end(),
+        [this](const auto& entry) {
+            return entry.first.localPort == localPort_
+                && entry.second.isEstablished();
+        }
+    );
+
+    if (it == host_->tcpConnections.end()) {
         throw std::runtime_error("belum ada koneksi TCP yang established");
+    }
 
     MagiSocket child(*host_, family_, type_);
+
     child.localIp_ = localIp_;
     child.localPort_ = localPort_;
-    child.remoteIp_ = it->second.remoteIp;
-    child.remotePort_ = it->second.remotePort;
+    child.remoteIp_ = it->first.remoteIp;
+    child.remotePort_ = it->first.remotePort;
     child.bound_ = true;
     child.connected_ = true;
 
@@ -140,9 +159,14 @@ void MagiSocket::send(const std::vector<uint8_t>& data_bytes) {
         return;
     }
 
-    auto it = host_->tcpSockets.find(localPort_);
-    if (it == host_->tcpSockets.end()) throw std::runtime_error("socket TCP tidak ditemukan");
-    it->second.send(data_bytes);
+    Host::TCPConnectionKey key{localIp_, localPort_, remoteIp_, remotePort_};
+
+    TCPSocket* sock = host_->findTCPConnection(key);
+    if (!sock) {
+        throw std::runtime_error("socket TCP tidak ditemukan");
+    }
+
+    sock->send(data_bytes);
 }
 
 const std::vector<uint8_t>& MagiSocket::recv(uint16_t buffer_size) {
@@ -163,13 +187,21 @@ const std::vector<uint8_t>& MagiSocket::recv(uint16_t buffer_size) {
         return recvBuffer_;
     }
 
-    auto it = host_->tcpSockets.find(localPort_);
-    if (it == host_->tcpSockets.end()) return recvBuffer_;
+    Host::TCPConnectionKey key{localIp_, localPort_, remoteIp_, remotePort_};
 
-    auto& source = it->second.recvBuffer;
+    TCPSocket* sock = host_->findTCPConnection(key);
+    if (!sock) return recvBuffer_;
+
+    auto& source = sock->recvBuffer;
     const size_t n = std::min<size_t>(buffer_size, source.size());
+
     recvBuffer_.assign(source.begin(), source.begin() + n);
     source.erase(source.begin(), source.begin() + n);
+
+    if (sock->isClosed() && source.empty()) {
+        host_->tcpConnections.erase(key);
+    }
+
     return recvBuffer_;
 }
 
@@ -178,7 +210,11 @@ void MagiSocket::close() {
 
     if (host_ && bound_) {
         if (type_ == SOCK_STREAM) {
-            host_->tcpClose(localPort_);
+            if (connected_ && !remoteIp_.empty() && remotePort_ != 0) {
+                host_->tcpCloseConnection({localIp_, localPort_, remoteIp_, remotePort_});
+            } else {
+                host_->tcpClose(localPort_);
+            }
         } else {
             host_->udpSockets.erase(localPort_);
         }
