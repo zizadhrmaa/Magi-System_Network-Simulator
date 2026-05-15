@@ -67,8 +67,8 @@ public:
     void sendTCPSegment(const std::string& dstIp, const TCPSegment& seg);
 
     bool isTCPLocalPortUsed(uint16_t port) const;
-    TCPSocket* findTCPconnection(const TCPConnectionKey& key);
-    const TCPSocket* fintTCPConnection(const TCPConnectionKey& key) const;
+    TCPSocket* findTCPConnection(const TCPConnectionKey& key);
+    const TCPSocket* findTCPConnection(const TCPConnectionKey& key) const;
 
     void httpServerStart();
     void httpServerStop();
