@@ -113,9 +113,29 @@ void CLI::processCommand(const std::string& line) {
                         std::cout << "Error: port harus angka valid.\n";
                     }
                 } else if (subcmd == "http_get") {
-                    std::cout << "[Stub] http_get tersedia di Milestone 4+.\n";
+                    if (args.size() < 3) {
+                        std::cout << "Penggunaan: <host> http_get <url>\n";
+                        return;
+                    }
+
+                    host->httpGet(args[2]);
+
                 } else if (subcmd == "http_server") {
-                    std::cout << "[Stub] http_server tersedia di Milestone 4+.\n";
+                    if (args.size() < 3) {
+                        std::cout << "Penggunaan: <host> http_server <start|stop>\n";
+                        return;
+                    }
+
+                    std::string action = args[2];
+                    std::transform(action.begin(), action.end(), action.begin(), ::tolower);
+
+                    if (action == "start") {
+                        host->httpServerStart();
+                    } else if (action == "stop") {
+                        host->httpServerStop();
+                    } else {
+                        std::cout << "Penggunaan: <host> http_server <start|stop>\n";
+                    }
                 } else if (subcmd == "dhcp_discover") {
                     std::cout << "[Stub] dhcp_discover tersedia di Milestone 4+.\n";
                 } else {
