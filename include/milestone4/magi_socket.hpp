@@ -52,4 +52,10 @@ public:
     const std::vector<uint8_t>& recv(uint16_t buffer_size);
     void close();
     ~MagiSocket() = default;
+
+    // Getter — diisi otomatis setelah recv() UDP (berisi info pengirim datagram)
+    const std::string& getRemoteIp()   const { return remoteIp_;  }
+    uint16_t           getRemotePort() const { return remotePort_; }
+    const std::string& getLocalIp()    const { return localIp_;   }
+    uint16_t           getLocalPort()  const { return localPort_;  }
 };

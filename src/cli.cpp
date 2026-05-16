@@ -4,9 +4,15 @@
 #include "milestone1/host.hpp"
 #include "milestone1/switch.hpp"
 #include "milestone1/router.hpp"
+#include "milestone4/dns_server.hpp"
 #include <iostream>
+#include <map>
+#include <memory>
 #include <sstream>
 #include <algorithm>
+
+// Global DNS server registry: namaNode -> DNSServer
+static std::map<std::string, std::unique_ptr<DNSServer>> g_dnsServers;
 
 void CLI::printBanner() const {
     std::cout << R"(
@@ -61,7 +67,7 @@ void CLI::processCommand(const std::string& line) {
 
     static const std::vector<std::string> nodeSubcmds = {
         "ping", "traceroute", "tcp_connect", "tcp_close", "http_get", "http_server",
-        "dhcp_discover", "route", "mac", "arp"
+        "dhcp_discover", "dns_add", "dns_records", "dns_serve", "route", "mac", "arp"
     };
 
     auto& nodes = Simulator::getInstance().nodes;
@@ -119,6 +125,28 @@ void CLI::processCommand(const std::string& line) {
                     }
 
                     host->httpGet(args[2]);
+
+                } else if (subcmd == "dns_add") {
+                    if (args.size() < 4) {
+                        std::cout << "Penggunaan: <host> dns_add <domain> <ip>\n";
+                        return;
+                    }
+                    auto& srv = g_dnsServers[host->name];
+                    if (!srv) srv = std::make_unique<DNSServer>(*host);
+                    srv->addRecord(args[2], args[3]);
+
+                } else if (subcmd == "dns_records") {
+                    auto it = g_dnsServers.find(host->name);
+                    if (it == g_dnsServers.end() || !it->second) {
+                        std::cout << "[DNS] Tidak ada DNS server aktif di " << host->name << ".\n";
+                    } else {
+                        it->second->showRecords();
+                    }
+
+                } else if (subcmd == "dns_serve") {
+                    auto& srv = g_dnsServers[host->name];
+                    if (!srv) srv = std::make_unique<DNSServer>(*host);
+                    srv->serveOnce();
 
                 } else if (subcmd == "http_server") {
                     if (args.size() < 3) {
@@ -245,6 +273,9 @@ Milestone 2+ (stub):
   <host>   http_get <url>
   <host>   http_server start [file]
   <host>   dhcp_discover
+  <host>   dns_add <domain> <ip>   
+  <host>   dns_records            
+  <host>   dns_serve              
   <router> route
   <router> arp
 
