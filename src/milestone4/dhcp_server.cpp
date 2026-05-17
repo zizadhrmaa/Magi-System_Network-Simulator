@@ -203,6 +203,9 @@ uint32_t DHCPServer::allocateIp(const std::string& mac) {
 }
 
 void DHCPServer::sendReply(MagiSocket& sock, const DHCPMessage& msg) {
+    std::cout << "[DHCP:" << host_.name << "] Mengirim reply via MagiSocket UDP "
+              << DHCP_SERVER_PORT << " -> 255.255.255.255:"
+              << DHCP_CLIENT_PORT << "\n";
     sock.connect("255.255.255.255", DHCP_CLIENT_PORT);
     sock.send(msg.toBytes());
 }
@@ -265,8 +268,9 @@ void DHCPServer::serveOnce() {
     MagiSocket sock(host_, AF_INET, SOCK_DGRAM);
     sock.bind(ipFromCidr(host_.ipAddress), DHCP_SERVER_PORT);
 
-    std::cout << "[DHCP:" << host_.name << "] Menunggu DISCOVER di port "
-              << DHCP_SERVER_PORT << "...\n";
+    std::cout << "[DHCP:" << host_.name << "] MagiSocket UDP bind "
+              << ipFromCidr(host_.ipAddress) << ":" << DHCP_SERVER_PORT
+              << " dan menunggu DISCOVER/REQUEST...\n";
 
     const auto& raw = sock.recv(576);
 
@@ -334,8 +338,9 @@ void DHCPServer::showLeases() const {
 std::string DHCPClient::discover(Host& hostClient,
                                const std::string& serverIp,
                                DHCPServer* server) {
-    std::cout << "[DHCP:" << hostClient.name << "] Memulai DISCOVER...\n";
-    (void)serverIp;
+    std::string selectedServer = serverIp.empty() ? "255.255.255.255" : serverIp;
+    std::cout << "[DHCP:" << hostClient.name << "] Memulai DORA via MagiSocket UDP; server target="
+              << selectedServer << "\n";
 
     // Ambil MAC dari interface pertama
     Interface* iface = nullptr;
@@ -365,7 +370,9 @@ std::string DHCPClient::discover(Host& hostClient,
     while (std::getline(mss, byteStr, ':') && idx < 6)
         discoverMsg.chaddr[idx++] = uint8_t(std::stoi(byteStr, nullptr, 16));
 
-    std::cout << "[DHCP:" << hostClient.name << "] Mengirim DISCOVER (broadcast)...\n";
+    std::cout << "[DHCP:" << hostClient.name << "] Mengirim DISCOVER via MagiSocket UDP "
+              << clientSock.getLocalIp() << ":" << DHCP_CLIENT_PORT
+              << " -> 255.255.255.255:" << DHCP_SERVER_PORT << " (broadcast)\n";
 
     if (!server) {
         std::cout << "[DHCP:" << hostClient.name
@@ -388,11 +395,13 @@ std::string DHCPClient::discover(Host& hostClient,
     try { offer = DHCPMessage::fromBytes(offerRaw); }
     catch (...) {
         std::cout << "[DHCP:" << hostClient.name << "] Parse OFFER gagal.\n";
+        clientSock.close();
         return "";
     }
 
     if (offer.msgType != DHCP_OFFER) {
         std::cout << "[DHCP:" << hostClient.name << "] Bukan OFFER.\n";
+        clientSock.close();
         return "";
     }
 
@@ -408,7 +417,8 @@ std::string DHCPClient::discover(Host& hostClient,
     std::memcpy(requestMsg.chaddr, discoverMsg.chaddr, 16);
 
     std::cout << "[DHCP:" << hostClient.name << "] Mengirim REQUEST untuk "
-              << offeredIp << "...\n";
+              << offeredIp << " via MagiSocket UDP " << DHCP_CLIENT_PORT
+              << " -> 255.255.255.255:" << DHCP_SERVER_PORT << "\n";
 
     clientSock.connect("255.255.255.255", DHCP_SERVER_PORT);
     clientSock.send(requestMsg.toBytes());
@@ -425,11 +435,13 @@ std::string DHCPClient::discover(Host& hostClient,
     try { ack = DHCPMessage::fromBytes(ackRaw); }
     catch (...) {
         std::cout << "[DHCP:" << hostClient.name << "] Parse ACK gagal.\n";
+        clientSock.close();
         return "";
     }
 
     if (ack.msgType != DHCP_ACK) {
         std::cout << "[DHCP:" << hostClient.name << "] Bukan ACK (mungkin NAK).\n";
+        clientSock.close();
         return "";
     }
 

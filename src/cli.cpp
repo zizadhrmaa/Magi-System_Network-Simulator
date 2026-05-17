@@ -69,7 +69,7 @@ void CLI::processCommand(const std::string& line) {
     else if (cmd == "exit" || cmd == "quit"){ running_ = false;  return; }
 
     static const std::vector<std::string> nodeSubcmds = {
-        "ping", "traceroute", "tcp_connect", "tcp_close", "http_get", "http_server",
+        "ping", "traceroute", "tcp_listen", "tcp_connect", "tcp_close", "http_get", "http_server",
         "dhcp_discover", "dhcp_configure", "dhcp_leases",
         "dns_add", "dns_records", "dns_serve", "route", "mac", "arp"
     };
@@ -311,7 +311,7 @@ void CLI::cmdHelp() {
     std::cout << R"(
 === Perintah Magi System ===
 
-Manajemen Topologi:
+Manajemen Topologi (Milestone 0):
   create <host|switch|router> <nama>
   link   <dev1>[:<port>] <dev2>[:<port>] [delay_ms]
   unlink <dev1>[:<port>] <dev2>[:<port>]
@@ -319,26 +319,34 @@ Manajemen Topologi:
   save   [file.json]
   load   [file.json]
 
-Milestone 1 (L2):
+Milestone 1 — Data Link Layer:
   <host>   ping <ip>
   <host>   arp
   <switch> mac
 
-Milestone 2+ (stub):
+Milestone 2 — Network Layer:
   <host>   traceroute <ip>
-  <host>   tcp_connect <ip> <port>
-  <host>   tcp_close <local_port>
-  <host>   http_get <url>
-  <host>   http_server start [file]
-  <host>   dhcp_configure <pool_start> <pool_end> <mask> <gateway> 
-  <host>   dhcp_discover [server_ip]  
-  <host>   dhcp_leases                
-  <host>   dns_add <domain> <ip>   
-  <host>   dns_records            
-  <host>   dns_serve              
   <router> route
   <router> arp
 
+Milestone 3 — Transport Layer:
+  <host>   tcp_listen <port>
+  <host>   tcp_connect <ip> <port>
+  <host>   tcp_close <local_port>
+
+Milestone 4 — Socket API & Application Layer:
+  <host>   http_server start [file]
+  <host>   http_server stop
+  <host>   http_get <url>
+  <host>   dns_add <domain> <ip>
+  <host>   dns_records
+  <host>   dns_serve
+  <host>   dhcp_configure <pool_start> <pool_end> <mask> <gateway> [dns]
+  <host>   dhcp_discover [server_ip]
+  <host>   dhcp_leases
+
+Umum:
+  help / ?
   exit / quit
 )";
 }

@@ -223,13 +223,15 @@ void DNSServer::serveOnce() {
     MagiSocket sock(host_, AF_INET, SOCK_DGRAM);
     sock.bind(std::string(), DNS_SERVER_PORT);
 
-    std::cout << "[DNS:" << host_.name << "] Menunggu query di UDP port "
-              << DNS_SERVER_PORT << "...\n";
+    std::cout << "[DNS:" << host_.name << "] MagiSocket UDP bind "
+              << ipFromCidr(host_.ipAddress) << ":" << DNS_SERVER_PORT
+              << " dan menunggu query...\n";
 
     const auto& raw = sock.recv(512);
     if (raw.empty()) {
         std::cout << "[DNS:" << host_.name << "] Tidak ada query yang masuk.\n";
         sock.close();
+        host_.udpSockets[DNS_SERVER_PORT];
         return;
     }
 
@@ -239,12 +241,14 @@ void DNSServer::serveOnce() {
     } catch (const std::exception& e) {
         std::cout << "[DNS:" << host_.name << "] Gagal parse query: " << e.what() << "\n";
         sock.close();
+        host_.udpSockets[DNS_SERVER_PORT];
         return;
     }
 
     if (query.isResponse()) {
         std::cout << "[DNS:" << host_.name << "] Menerima response, bukan query. Diabaikan.\n";
         sock.close();
+        host_.udpSockets[DNS_SERVER_PORT];
         return;
     }
 
@@ -255,10 +259,15 @@ void DNSServer::serveOnce() {
     DNSMessage resp = buildResponse(query);
     auto respBytes  = resp.toBytes();
 
+    std::cout << "[DNS:" << host_.name << "] Mengirim response via MagiSocket UDP "
+              << DNS_SERVER_PORT << " -> " << sock.getRemoteIp()
+              << ":" << sock.getRemotePort() << "\n";
+
     sock.connect(sock.getRemoteIp(), sock.getRemotePort());
     sock.send(respBytes);
 
     sock.close();
+    host_.udpSockets[DNS_SERVER_PORT];
 }
 
 DNSServer* DNSServer::findServerByIp(const std::string& serverIp) {
@@ -287,7 +296,8 @@ std::string DNSServer::resolve(Host& hostClient,
     }
 
     std::cout << "[DNS:" << hostClient.name << "] Resolving \"" << domain
-              << "\" via " << targetServerIp << ":" << DNS_SERVER_PORT << "...\n";
+              << "\" via MagiSocket UDP " << targetServerIp
+              << ":" << DNS_SERVER_PORT << "...\n";
 
     constexpr uint16_t CLIENT_PORT = 53001;
 
@@ -303,6 +313,9 @@ std::string DNSServer::resolve(Host& hostClient,
     MagiSocket clientSock(hostClient, AF_INET, SOCK_DGRAM);
     clientSock.bind(std::string(), CLIENT_PORT);
     clientSock.connect(targetServerIp, DNS_SERVER_PORT);
+    std::cout << "[DNS:" << hostClient.name << "] Mengirim query via MagiSocket UDP "
+              << clientSock.getLocalIp() << ":" << clientSock.getLocalPort()
+              << " -> " << targetServerIp << ":" << DNS_SERVER_PORT << "\n";
     clientSock.send(queryBytes);
 
     std::cout << "[DNS:" << hostClient.name << "] Query DNS terkirim (id="

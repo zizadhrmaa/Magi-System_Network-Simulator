@@ -17,7 +17,7 @@ Simulator jaringan OSI layer yang dibangun dari nol menggunakan C++17, tanpa API
 ```bash
 make          # build executable ./magi
 make run      # build lalu jalankan CLI interaktif
-make test     # jalankan integration test Milestone 4
+make test     # jalankan test otomatis indikator M0-M4 + hardening M3
 ./magi        # jalankan executable yang sudah dibuild
 ./magi topology.json   # jalankan dengan topologi awal
 ```
@@ -98,6 +98,7 @@ Magi> H1 tcp_connect 192.168.1.20 80
 Magi> H2 dns_add www.magi.com 192.168.1.20
 Magi> H2 http_server start
 Magi> H1 http_get http://www.magi.com/
+Magi> H1 http_get http://www.magi.com/missing   # contoh 404 Not Found
 
 # L7 — DHCP
 Magi> H1 dhcp_configure 192.168.1.100 192.168.1.110 255.255.255.0 192.168.1.1
@@ -129,7 +130,9 @@ Magi> exit
 │   └── milestone4/
 ├── test/
 │   ├── fixtures/
-│   └── test_milestone4.sh
+│   ├── test_milestone_indicators.sh   # Test otomatis indikator M0-M4
+│   ├── test_milestone3_hardening.sh   # Test reassembly/checksum/ACK TCP-UDP
+│   └── test_milestone4.sh             # Test integrasi DNS/HTTP/DHCP
 ├── topology.json
 ├── Makefile
 └── README.md
@@ -146,9 +149,9 @@ Magi> exit
 ## Milestone 4 Ringkas
 
 - `MagiSocket` menyediakan abstraksi `bind`, `listen`, `accept`, `connect`, `send`, `recv`, dan `close`.
-- HTTP server berjalan di atas `MagiSocket` TCP port 80, menerima plaintext `GET`, mengirim `HTTP/1.1 200 OK`, lalu menutup koneksi.
-- DNS berjalan di atas `MagiSocket` UDP port 53 untuk resolusi nama domain ke IPv4.
-- DHCP berjalan di atas `MagiSocket` UDP port 67/68 dengan alur DORA: Discover, Offer, Request, Acknowledge.
+- HTTP server berjalan di atas `MagiSocket` TCP port 80, menerima plaintext `GET`, mengirim `HTTP/1.1 200 OK` untuk `/` dan `/index.html`, mengirim `HTTP/1.1 404 Not Found` untuk path yang tidak tersedia, lalu menutup koneksi.
+- DNS berjalan di atas `MagiSocket` UDP port 53 untuk resolusi nama domain ke IPv4. Log DNS menampilkan arah datagram UDP (`client_ip:port -> server_ip:53`) agar jelas bahwa query/response lewat socket UDP buatan.
+- DHCP berjalan di atas `MagiSocket` UDP port 67/68 dengan alur DORA: Discover, Offer, Request, Acknowledge. Log DHCP menampilkan `DORA via MagiSocket UDP`, DISCOVER broadcast, OFFER, REQUEST, dan ACK.
 
 ## Pengujian
 
@@ -156,11 +159,20 @@ Magi> exit
 make test
 ```
 
-Perintah ini menjalankan integration test untuk:
-- `http_server start [file]`
-- `http_get` melalui DNS resolve
-- response `HTTP/1.1 200 OK`
-- `dhcp_discover` hingga ACK dan update IP client
+Perintah ini menjalankan test otomatis untuk:
+- **M0:** `create`, `link`, `unlink`, `topology`, `save`, `load`.
+- **M1:** ping satu VLAN/subnet, ARP queue, MAC table switch, ARP cache host.
+- **M2:** ping antarjaringan, traceroute, ICMP Destination Unreachable, route table.
+- **M3:** TCP 3-way handshake, teardown, out-of-order reassembly, TCP/UDP checksum invalid drop, ACK number validation.
+- **M4:** DNS via `MagiSocket` UDP, HTTP `200 OK`, HTTP `404 Not Found`, DHCP DORA via `MagiSocket` UDP.
+
+Test bisa dijalankan satu per satu:
+
+```bash
+bash test/test_all_indicators.sh
+bash test/test_milestone3_hardening.sh
+bash test/test_milestone4.sh
+```
 
 ## Pembagian Tugas
 

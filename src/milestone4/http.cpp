@@ -2,6 +2,7 @@
 #include "milestone4/magi_socket.hpp"
 #include "milestone4/dns_server.hpp"
 #include "milestone2/ipv4.hpp"
+#include <cctype>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -29,6 +30,12 @@ struct ParsedUrl {
     std::string hostHeader;
 };
 
+struct HttpRequestLine {
+    std::string method;
+    std::string path;
+    std::string version;
+};
+
 std::vector<uint8_t> toBytes(const std::string& text) {
     return std::vector<uint8_t>(text.begin(), text.end());
 }
@@ -41,11 +48,13 @@ std::string hostIp(const Host& host) {
     return ipFromCidr(host.ipAddress);
 }
 
-// Cek apakah string adalah alamat IP (digit + titik), bukan nama domain
 bool isIpAddress(const std::string& s) {
-    for (char c : s)
-        if (!std::isdigit(c) && c != '.') return false;
-    return !s.empty();
+    bool hasDigit = false;
+    for (char c : s) {
+        if (std::isdigit(static_cast<unsigned char>(c))) hasDigit = true;
+        else if (c != '.') return false;
+    }
+    return hasDigit;
 }
 
 ParsedUrl parseHttpUrl(const std::string& url) {
@@ -59,9 +68,7 @@ ParsedUrl parseHttpUrl(const std::string& url) {
 
     auto slashPos = rest.find('/');
     std::string hostPort = slashPos == std::string::npos ? rest : rest.substr(0, slashPos);
-
     out.path = slashPos == std::string::npos ? "/" : rest.substr(slashPos);
-
     if (out.path.empty()) out.path = "/";
 
     auto colonPos = hostPort.find(':');
@@ -69,7 +76,13 @@ ParsedUrl parseHttpUrl(const std::string& url) {
         out.host = hostPort;
     } else {
         out.host = hostPort.substr(0, colonPos);
-        out.port = static_cast<uint16_t>(std::stoi(hostPort.substr(colonPos + 1)));
+        std::string portText = hostPort.substr(colonPos + 1);
+        if (portText.empty()) throw std::runtime_error("port pada URL kosong");
+        size_t parsed = 0;
+        int port = std::stoi(portText, &parsed);
+        if (parsed != portText.size() || port <= 0 || port > 65535)
+            throw std::runtime_error("port pada URL tidak valid");
+        out.port = static_cast<uint16_t>(port);
     }
 
     if (out.host.empty()) {
@@ -102,6 +115,44 @@ std::string loadHttpBody(const std::string& filePath) {
     content << input.rdbuf();
     return content.str();
 }
+
+HttpRequestLine parseRequestLine(const std::string& request) {
+    auto lineEnd = request.find("\r\n");
+    std::string line = lineEnd == std::string::npos ? request : request.substr(0, lineEnd);
+    std::istringstream iss(line);
+    HttpRequestLine parsed;
+    iss >> parsed.method >> parsed.path >> parsed.version;
+    if (parsed.method.empty() || parsed.path.empty() || parsed.version.empty()) {
+        throw std::runtime_error("request line tidak lengkap");
+    }
+    if (parsed.path.empty() || parsed.path[0] != '/') {
+        throw std::runtime_error("path request harus diawali '/'");
+    }
+    return parsed;
+}
+
+std::string statusText(int statusCode) {
+    switch (statusCode) {
+        case 200: return "OK";
+        case 400: return "Bad Request";
+        case 404: return "Not Found";
+        case 405: return "Method Not Allowed";
+        default:  return "Error";
+    }
+}
+
+std::string htmlErrorBody(int statusCode, const std::string& detail) {
+    return "<html><body><h1>" + std::to_string(statusCode) + " " + statusText(statusCode) +
+           "</h1><p>" + detail + "</p></body></html>";
+}
+
+std::string buildResponse(int statusCode, const std::string& body) {
+    return "HTTP/1.1 " + std::to_string(statusCode) + " " + statusText(statusCode) + "\r\n"
+           "Content-Type: text/html; charset=utf-8\r\n"
+           "Content-Length: " + std::to_string(body.size()) + "\r\n"
+           "Connection: close\r\n"
+           "\r\n" + body;
+}
 }
 
 void HTTPServer::start(Host& host, uint16_t port, const std::string& filePath) {
@@ -128,6 +179,7 @@ void HTTPServer::start(Host& host, uint16_t port, const std::string& filePath) {
         state.listener.reset();
         state.body.clear();
         state.sourceLabel.clear();
+        state.running = false;
         std::cout << "[HTTP:" << host.name << "] Gagal start server: " << e.what() << "\n";
     }
 }
@@ -177,29 +229,42 @@ void HTTPServer::handleTCPData(Host& host, const Host::TCPConnectionKey& key) {
     }
 
     const auto& requestBytes = conn.recv(8192);
-    if (requestBytes.empty()) return;
-    std::string request = bytesToString(requestBytes);
-
-    if (request.rfind("GET ", 0) != 0) {
-        std::cout << "[HTTP:" << host.name << "] Request bukan GET, diabaikan.\n";
+    if (requestBytes.empty()) {
+        std::cout << "[HTTP:" << host.name << "] Request kosong, koneksi ditutup.\n";
         conn.close();
         return;
     }
 
-    std::string requestLine = request.substr(0, request.find("\r\n"));
+    std::string request = bytesToString(requestBytes);
+    HttpRequestLine req;
+    int status = 200;
+    std::string body;
 
-    std::cout << "[HTTP:" << host.name << "] Request diterima dari "
-              << remoteIp << ":" << remotePort << ": " << requestLine << "\n";
+    try {
+        req = parseRequestLine(request);
+        std::cout << "[HTTP:" << host.name << "] Request diterima dari "
+                  << remoteIp << ":" << remotePort << ": "
+                  << req.method << " " << req.path << " " << req.version << "\n";
 
-    std::string response =
-        "HTTP/1.1 200 OK\r\n"
-        "Content-Type: text/html; charset=utf-8\r\n"
-        "Content-Length: " + std::to_string(stateIt->second.body.size()) + "\r\n"
-        "Connection: close\r\n"
-        "\r\n" + stateIt->second.body;
+        if (req.method != "GET") {
+            status = 405;
+            body = htmlErrorBody(status, "Metode " + req.method + " belum didukung.");
+        } else if (req.path != "/" && req.path != "/index.html") {
+            status = 404;
+            body = htmlErrorBody(status, "Path " + req.path + " tidak ditemukan.");
+        } else {
+            status = 200;
+            body = stateIt->second.body;
+        }
+    } catch (const std::exception& e) {
+        status = 400;
+        body = htmlErrorBody(status, e.what());
+        std::cout << "[HTTP:" << host.name << "] Request rusak: " << e.what() << "\n";
+    }
 
-    std::cout << "[HTTP:" << host.name << "] Mengirim HTTP/1.1 200 OK\n";
-    conn.send(toBytes(response));
+    std::cout << "[HTTP:" << host.name << "] Mengirim HTTP/1.1 "
+              << status << " " << statusText(status) << "\n";
+    conn.send(toBytes(buildResponse(status, body)));
 
     std::cout << "[HTTP:" << host.name << "] Menutup koneksi HTTP.\n";
     conn.close();
@@ -215,7 +280,6 @@ void HTTPClient::get(Host& host, const std::string& url) {
         return;
     }
 
-    // Jika host pada URL bukan IP, resolve via DNS dulu
     if (!isIpAddress(parsed.host)) {
         std::string domain = parsed.host;
         std::cout << "[HTTP:" << host.name << "] Resolving domain \""
@@ -242,7 +306,8 @@ void HTTPClient::get(Host& host, const std::string& url) {
         MagiSocket client(host, AF_INET, SOCK_STREAM);
         client.connect(parsed.host, parsed.port);
 
-        std::cout << "[HTTP:" << host.name << "] Mengirim request: GET " << parsed.path << " HTTP/1.1\n";
+        std::cout << "[HTTP:" << host.name << "] Mengirim request: GET "
+                  << parsed.path << " HTTP/1.1\n";
 
         client.send(toBytes(request));
 

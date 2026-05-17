@@ -21,7 +21,7 @@ SRCS := src/main.cpp \
         src/milestone4/magi_socket.cpp \
         src/milestone4/dns_server.cpp \
         src/milestone4/http.cpp \
-         src/milestone4/dhcp_server.cpp
+        src/milestone4/dhcp_server.cpp
 
 OBJS := $(SRCS:.cpp=.o)
 
@@ -40,6 +40,8 @@ run: all
 	./$(TARGET)
 
 test: all
+	bash test/test_all_indicators.sh
+	bash test/test_milestone3_hardening.sh
 	bash test/test_milestone4.sh
 
 clean:
@@ -50,4 +52,5 @@ help:
 	@echo "make        — Build simulator"
 	@echo "make run    — Build dan jalankan"
 	@echo "make clean  — Hapus file build"
+	@echo "make test   — Jalankan semua test indikator milestone"
 	@echo "make help   — Tampilkan bantuan ini"
