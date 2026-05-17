@@ -20,6 +20,11 @@ public:
     std::string             getType()   const override { return "UDP"; }
 
     static UDPSegment decode(const std::vector<uint8_t>& raw);
+    static UDPSegment decode(const std::vector<uint8_t>& raw,
+                             const std::string& srcIp, const std::string& dstIp);
+
+    static bool isChecksumValid(const std::string& srcIp, const std::string& dstIp,
+                                const std::vector<uint8_t>& udpBytes);
 
     static uint16_t calcChecksum(const std::string& srcIp, const std::string& dstIp,
                                   const std::vector<uint8_t>& udpBytes);

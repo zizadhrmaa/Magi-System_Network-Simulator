@@ -103,14 +103,14 @@ void Host::processIPv4(const EthernetFrame& frame) {
         }
     } else if (ip.protocol == IPPROTO_TCP) {
         try {
-            auto seg = TCPSegment::decode(ip.payload);
+            auto seg = TCPSegment::decode(ip.payload, ip.srcIp, ip.dstIp);
             processTCP(ip.srcIp, seg);
         } catch (std::exception& e) {
             std::cout << "[" << name << "] TCP error: " << e.what() << "\n";
         }
     } else if (ip.protocol == IPPROTO_UDP) {
         try {
-            auto seg = UDPSegment::decode(ip.payload);
+            auto seg = UDPSegment::decode(ip.payload, ip.srcIp, ip.dstIp);
             processUDP(ip.srcIp, seg);
         } catch (std::exception& e) {
             std::cout << "[" << name << "] UDP error: " << e.what() << "\n";
@@ -309,9 +309,10 @@ void Host::processTCP(const std::string& srcIp, const TCPSegment& seg) {
     auto connIt = tcpConnections.find(key);
 
     if (connIt != tcpConnections.end()) {
+        const size_t before = connIt->second.recvBuffer.size();
         connIt->second.handleSegment(seg);
 
-        if (!seg.payload.empty()) {
+        if (connIt->second.recvBuffer.size() > before) {
             HTTPServer::handleTCPData(*this, key);
         }
 

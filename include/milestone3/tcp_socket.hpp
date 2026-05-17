@@ -4,6 +4,7 @@
 #include <vector>
 #include <cstdint>
 #include <functional>
+#include <map>
 
 enum class TCPState {
     CLOSED,
@@ -32,6 +33,7 @@ public:
     uint32_t ackNum      = 0;
 
     std::vector<uint8_t> recvBuffer;
+    std::map<uint32_t, std::vector<uint8_t>> outOfOrderBuffer;
 
     using SendFn = std::function<void(const TCPSegment&)>;
     SendFn sendFn;
@@ -54,5 +56,7 @@ public:
 
 private:
     void sendSegment(uint8_t flags, const std::vector<uint8_t>& data = {});
+    bool acceptPayload(const TCPSegment& seg);
+    bool isExpectedAck(uint32_t incomingAck) const;
     void logState(const std::string& event) const;
 };

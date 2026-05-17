@@ -32,6 +32,11 @@ public:
     std::string             getType()   const override { return "TCP"; }
 
     static TCPSegment decode(const std::vector<uint8_t>& raw);
+    static TCPSegment decode(const std::vector<uint8_t>& raw,
+                             const std::string& srcIp, const std::string& dstIp);
+
+    static bool isChecksumValid(const std::string& srcIp, const std::string& dstIp,
+                                const std::vector<uint8_t>& tcpBytes);
 
     static uint16_t calcChecksum(const std::string& srcIp, const std::string& dstIp,
                                   const std::vector<uint8_t>& tcpBytes);

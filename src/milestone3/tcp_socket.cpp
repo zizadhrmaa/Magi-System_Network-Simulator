@@ -31,11 +31,59 @@ void TCPSocket::logState(const std::string& event) const {
               << " => " << tcpStateName(state) << "\n";
 }
 
+bool TCPSocket::isExpectedAck(uint32_t incomingAck) const {
+    return incomingAck == seqNum;
+}
+
 void TCPSocket::sendSegment(uint8_t flags, const std::vector<uint8_t>& data) {
     TCPSegment seg(localPort, remotePort, seqNum, ackNum, flags, data);
-    if (sendFn) sendFn(seg);
+
+    // Simulator ini sekuensial dan re-entrant: sendFn() dapat langsung memicu
+    // balasan sebelum fungsi ini selesai. Karena itu seqNum harus dimajukan
+    // sebelum sendFn() dipanggil agar ACK yang datang segera bisa divalidasi.
     if ((flags & TCP_SYN) || (flags & TCP_FIN)) seqNum++;
     if (!data.empty()) seqNum += uint32_t(data.size());
+
+    if (sendFn) sendFn(seg);
+}
+
+bool TCPSocket::acceptPayload(const TCPSegment& seg) {
+    if (seg.payload.empty()) return true;
+
+    const uint32_t segStart = seg.seqNum;
+    const uint32_t segEnd   = seg.seqNum + uint32_t(seg.payload.size());
+
+    if (segEnd <= ackNum) {
+        logState("PSH duplikat/retransmission diabaikan (seq=" +
+                 std::to_string(seg.seqNum) + ")");
+        return false;
+    }
+
+    if (segStart > ackNum) {
+        outOfOrderBuffer.emplace(segStart, seg.payload);
+        logState("PSH out-of-order disimpan (seq=" + std::to_string(seg.seqNum) +
+                 ", expected=" + std::to_string(ackNum) + ")");
+        return false;
+    }
+
+    size_t offset = 0;
+    if (segStart < ackNum) offset = size_t(ackNum - segStart);
+
+    recvBuffer.insert(recvBuffer.end(),
+                      seg.payload.begin() + offset,
+                      seg.payload.end());
+    ackNum = segEnd;
+
+    while (true) {
+        auto it = outOfOrderBuffer.find(ackNum);
+        if (it == outOfOrderBuffer.end()) break;
+
+        recvBuffer.insert(recvBuffer.end(), it->second.begin(), it->second.end());
+        ackNum += uint32_t(it->second.size());
+        outOfOrderBuffer.erase(it);
+    }
+
+    return true;
 }
 
 void TCPSocket::listen(const std::string& ip, uint16_t port) {
@@ -53,6 +101,8 @@ bool TCPSocket::connect(const std::string& srcIp, uint16_t srcPort,
     remotePort = dstPort;
     seqNum     = randomISN();
     ackNum     = 0;
+    recvBuffer.clear();
+    outOfOrderBuffer.clear();
 
     state = TCPState::SYN_SENT;
     logState("Mengirim SYN");
@@ -68,6 +118,8 @@ void TCPSocket::handleSegment(const TCPSegment& seg) {
             remotePort = seg.srcPort;
             seqNum     = randomISN();
             ackNum     = seg.seqNum + 1;
+            recvBuffer.clear();
+            outOfOrderBuffer.clear();
             state      = TCPState::SYN_RCVD;
             logState("SYN diterima, kirim SYN-ACK");
             sendSegment(TCP_SYN | TCP_ACK);
@@ -75,7 +127,17 @@ void TCPSocket::handleSegment(const TCPSegment& seg) {
         break;
 
     case TCPState::SYN_SENT:
+        if (seg.hasPSH()) {
+            logState("PSH diabaikan — koneksi belum ESTABLISHED");
+            break;
+        }
         if (seg.hasSYN() && seg.hasACK()) {
+            if (!isExpectedAck(seg.ackNum)) {
+                logState("SYN-ACK diabaikan — ACK number tidak sesuai (got=" +
+                         std::to_string(seg.ackNum) + ", expected=" +
+                         std::to_string(seqNum) + ")");
+                break;
+            }
             ackNum = seg.seqNum + 1;
             state  = TCPState::ESTABLISHED;
             logState("SYN-ACK diterima, kirim ACK");
@@ -85,6 +147,18 @@ void TCPSocket::handleSegment(const TCPSegment& seg) {
 
     case TCPState::SYN_RCVD:
         if (seg.hasACK() && !seg.hasSYN()) {
+            if (!isExpectedAck(seg.ackNum)) {
+                logState("ACK diabaikan — ACK number tidak sesuai (got=" +
+                         std::to_string(seg.ackNum) + ", expected=" +
+                         std::to_string(seqNum) + ")");
+                break;
+            }
+            if (seg.seqNum != ackNum) {
+                logState("ACK diabaikan — SEQ number tidak sesuai (got=" +
+                         std::to_string(seg.seqNum) + ", expected=" +
+                         std::to_string(ackNum) + ")");
+                break;
+            }
             state = TCPState::ESTABLISHED;
             logState("ACK diterima — koneksi ESTABLISHED");
         }
@@ -92,6 +166,13 @@ void TCPSocket::handleSegment(const TCPSegment& seg) {
 
     case TCPState::ESTABLISHED:
         if (seg.hasFIN()) {
+            if (seg.seqNum != ackNum) {
+                logState("FIN diabaikan — SEQ number tidak sesuai (got=" +
+                         std::to_string(seg.seqNum) + ", expected=" +
+                         std::to_string(ackNum) + ")");
+                sendSegment(TCP_ACK);
+                break;
+            }
             ackNum = seg.seqNum + 1;
             state  = TCPState::CLOSE_WAIT;
             logState("FIN diterima, kirim ACK");
@@ -100,22 +181,41 @@ void TCPSocket::handleSegment(const TCPSegment& seg) {
             logState("Kirim FIN");
             sendSegment(TCP_FIN | TCP_ACK);
         } else if (seg.hasPSH() || (!seg.payload.empty())) {
-            recvBuffer.insert(recvBuffer.end(),
-                              seg.payload.begin(), seg.payload.end());
-            ackNum = seg.seqNum + uint32_t(seg.payload.size());
-            logState("PSH diterima (" + std::to_string(seg.payload.size()) + " bytes)");
+            bool delivered = acceptPayload(seg);
+            if (delivered) {
+                logState("PSH diterima (" + std::to_string(seg.payload.size()) + " bytes)");
+            }
             sendSegment(TCP_ACK);
         } else if (seg.hasACK()) {
-            logState("ACK diterima");
+            if (!isExpectedAck(seg.ackNum)) {
+                logState("ACK diterima dengan nomor tidak sesuai (got=" +
+                         std::to_string(seg.ackNum) + ", expected=" +
+                         std::to_string(seqNum) + ")");
+            } else {
+                logState("ACK diterima");
+            }
         }
         break;
 
     case TCPState::FIN_WAIT_1:
         if (seg.hasACK()) {
+            if (!isExpectedAck(seg.ackNum)) {
+                logState("ACK diabaikan — ACK number tidak sesuai (got=" +
+                         std::to_string(seg.ackNum) + ", expected=" +
+                         std::to_string(seqNum) + ")");
+                break;
+            }
             state = TCPState::FIN_WAIT_2;
             logState("ACK diterima");
         }
         if (seg.hasFIN()) {
+            if (seg.seqNum != ackNum) {
+                logState("FIN diabaikan — SEQ number tidak sesuai (got=" +
+                         std::to_string(seg.seqNum) + ", expected=" +
+                         std::to_string(ackNum) + ")");
+                sendSegment(TCP_ACK);
+                break;
+            }
             ackNum = seg.seqNum + 1;
             state  = TCPState::TIME_WAIT;
             logState("FIN diterima, kirim ACK");
@@ -127,6 +227,13 @@ void TCPSocket::handleSegment(const TCPSegment& seg) {
 
     case TCPState::FIN_WAIT_2:
         if (seg.hasFIN()) {
+            if (seg.seqNum != ackNum) {
+                logState("FIN diabaikan — SEQ number tidak sesuai (got=" +
+                         std::to_string(seg.seqNum) + ", expected=" +
+                         std::to_string(ackNum) + ")");
+                sendSegment(TCP_ACK);
+                break;
+            }
             ackNum = seg.seqNum + 1;
             state  = TCPState::TIME_WAIT;
             logState("FIN diterima, kirim ACK");
@@ -138,6 +245,12 @@ void TCPSocket::handleSegment(const TCPSegment& seg) {
 
     case TCPState::LAST_ACK:
         if (seg.hasACK()) {
+            if (!isExpectedAck(seg.ackNum)) {
+                logState("ACK final diabaikan — ACK number tidak sesuai (got=" +
+                         std::to_string(seg.ackNum) + ", expected=" +
+                         std::to_string(seqNum) + ")");
+                break;
+            }
             state = TCPState::CLOSED;
             logState("ACK final diterima — CLOSED");
         }
