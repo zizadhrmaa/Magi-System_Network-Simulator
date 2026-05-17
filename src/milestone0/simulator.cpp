@@ -352,6 +352,29 @@ bool Simulator::save(const std::string& filename) const {
                 rtArr.push_back(re);
             }
             n["routing_table"] = rtArr;
+
+            if (router && !router->aclRules.empty()) {
+                Json aclArr(Json::Array{});
+                for (const auto& rule : router->aclRules) {
+                    Json ar(Json::Object{});
+                    ar["action"] = Json(rule.action == Router::AclAction::DENY ? "deny" : "permit");
+                    std::string proto = "any";
+                    switch (rule.protocol) {
+                        case Router::AclProtocol::ICMP: proto = "icmp"; break;
+                        case Router::AclProtocol::TCP:  proto = "tcp";  break;
+                        case Router::AclProtocol::UDP:  proto = "udp";  break;
+                        case Router::AclProtocol::ANY:  proto = "any";  break;
+                    }
+                    ar["protocol"] = Json(proto);
+                    ar["src"] = Json(rule.src);
+                    ar["dst"] = Json(rule.dst);
+                    if (rule.srcPort >= 0) ar["src_port"] = Json(rule.srcPort);
+                    if (rule.dstPort >= 0) ar["dst_port"] = Json(rule.dstPort);
+                    aclArr.push_back(ar);
+                }
+                n["acl_rules"] = aclArr;
+            }
+
             routers.push_back(n);
         }
     }
@@ -388,6 +411,76 @@ bool Simulator::save(const std::string& filename) const {
     }
     f << root.dump(2);
     std::cout << "[Simulator] Topologi disimpan ke '" << filename << "'\n";
+    return true;
+}
+
+bool Simulator::visualize(const std::string& filename) const {
+    auto escapeDot = [](const std::string& value) {
+        std::string out;
+        for (char ch : value) {
+            if (ch == '\n') { out += "\\n"; continue; }
+            if (ch == '"' || ch == '\\') out.push_back('\\');
+            out.push_back(ch);
+        }
+        return out;
+    };
+
+    std::ofstream f(filename);
+    if (!f) {
+        std::cout << "Error: Tidak dapat menulis visualisasi ke '" << filename << "'\n";
+        return false;
+    }
+
+    f << "graph MagiTopology {\n";
+    f << "  graph [label=\"Magi System Topology\", labelloc=t, fontsize=20];\n";
+    f << "  node [shape=box, style=rounded];\n";
+    f << "  edge [fontsize=10];\n\n";
+
+    for (const auto& [name, node] : nodes) {
+        std::string shape = "box";
+        std::string fill  = "white";
+        if (node->type == NodeType::HOST) { shape = "ellipse"; fill = "lightblue"; }
+        else if (node->type == NodeType::SWITCH) { shape = "box"; fill = "lightyellow"; }
+        else if (node->type == NodeType::ROUTER) { shape = "diamond"; fill = "lightgreen"; }
+
+        std::string label = node->typeName() + "\n" + name;
+        if (!node->ipAddress.empty()) label += "\n" + node->ipAddress;
+        if (node->type == NodeType::ROUTER) {
+            auto router = std::dynamic_pointer_cast<Router>(node);
+            if (router) {
+                for (const auto& l3 : router->l3Interfaces) {
+                    label += "\nP" + std::to_string(l3.port);
+                    if (l3.vlanId >= 0) label += "." + std::to_string(l3.vlanId);
+                    label += " " + l3.ipAddress;
+                }
+                if (!router->aclRules.empty())
+                    label += "\nACL: " + std::to_string(router->aclRules.size()) + " rule(s)";
+            }
+        }
+
+        f << "  \"" << escapeDot(name) << "\" [shape=" << shape
+          << ", style=\"rounded,filled\", fillcolor=\"" << fill
+          << "\", label=\"" << escapeDot(label) << "\"];\n";
+    }
+
+    f << "\n";
+
+    for (const auto& lk : links) {
+        if (!lk->isActive()) continue;
+        Interface* a = lk->interfaceA;
+        Interface* b = lk->interfaceB;
+        auto an = a && a->getNode() ? a->getNode()->name : "?";
+        auto bn = b && b->getNode() ? b->getNode()->name : "?";
+        std::string label = "P" + std::to_string(a ? a->portNumber : 0)
+                          + " <-> P" + std::to_string(b ? b->portNumber : 0)
+                          + "\n" + std::to_string(lk->delayMs) + "ms";
+        f << "  \"" << escapeDot(an) << "\" -- \"" << escapeDot(bn)
+          << "\" [label=\"" << escapeDot(label) << "\"];\n";
+    }
+
+    f << "}\n";
+    std::cout << "[Simulator] Visualisasi topologi diekspor ke '" << filename << "' (format DOT).\n";
+    std::cout << "[Simulator] Opsional render: dot -Tpng " << filename << " -o topology.png\n";
     return true;
 }
 
@@ -477,6 +570,19 @@ bool Simulator::load(const std::string& filename) {
                     entry.vlanId      = re.contains("vlan_id")
                                         ? re["vlan_id"].get_int()        : -1;
                     node->routingTable.push_back(entry);
+                }
+            }
+
+            if (router && r.contains("acl_rules")) {
+                for (size_t j = 0; j < r["acl_rules"].size(); ++j) {
+                    const Json& ar = r["acl_rules"][j];
+                    std::string action = ar.contains("action") ? ar["action"].get_string() : "permit";
+                    std::string proto  = ar.contains("protocol") ? ar["protocol"].get_string() : "any";
+                    std::string src    = ar.contains("src") ? ar["src"].get_string() : "any";
+                    std::string dst    = ar.contains("dst") ? ar["dst"].get_string() : "any";
+                    std::string sport  = ar.contains("src_port") ? std::to_string(ar["src_port"].get_int()) : "any";
+                    std::string dport  = ar.contains("dst_port") ? std::to_string(ar["dst_port"].get_int()) : "any";
+                    router->addAclRule(action, proto, src, dst, sport, dport);
                 }
             }
         }

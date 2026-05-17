@@ -15,6 +15,7 @@ private:
     void cmdTopology(const std::vector<std::string>& args);
     void cmdSave   (const std::vector<std::string>& args);
     void cmdLoad   (const std::vector<std::string>& args);
+    void cmdVisualize(const std::vector<std::string>& args);
     void cmdHelp   ();
 
     std::vector<std::string> tokenize(const std::string& line) const;

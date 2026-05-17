@@ -33,6 +33,8 @@ public:
 
     bool save(const std::string& filename = "topology.json") const;
 
+    bool visualize(const std::string& filename = "topology.dot") const;
+
     bool load(const std::string& filename = "topology.json");
 
     void clear();

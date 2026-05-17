@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <cstdint>
 
 class Router : public Node {
 public:
@@ -21,6 +22,20 @@ public:
     std::map<int, int>   vlanForPort;
     std::vector<L3Interface> l3Interfaces;
 
+    enum class AclAction { PERMIT, DENY };
+    enum class AclProtocol { ANY, ICMP, TCP, UDP };
+
+    struct AclRule {
+        AclAction   action = AclAction::PERMIT;
+        AclProtocol protocol = AclProtocol::ANY;
+        std::string src = "any";
+        std::string dst = "any";
+        int         srcPort = -1;
+        int         dstPort = -1;
+    };
+
+    std::vector<AclRule> aclRules;
+
     explicit Router(const std::string& name);
 
     void addL3Interface(int port, const std::string& ipAddress, int vlanId = -1);
@@ -29,6 +44,13 @@ public:
     void handleReceive(Interface& iface, const std::vector<uint8_t>& raw) override;
     void showRoutingTable() const;
     void showArpCache()     const;
+
+    bool addAclRule(const std::string& action, const std::string& protocol,
+                    const std::string& src, const std::string& dst,
+                    const std::string& srcPort = "any",
+                    const std::string& dstPort = "any");
+    void clearAclRules();
+    void showAclRules() const;
 
 private:
     struct PendingIPv4 {
@@ -78,4 +100,12 @@ private:
     void sendIcmpEchoReply   (const IPv4Packet& orig, const ICMPMessage& req,
                                Interface& inIface, int vlan);
     void sendIPv4(IPv4Packet ip, Interface& outIface, int outVlan);
+
+    static std::string aclActionName(AclAction action);
+    static std::string aclProtocolName(AclProtocol protocol);
+    static bool parseAclProtocol(const std::string& text, AclProtocol& out);
+    static bool parseAclAction(const std::string& text, AclAction& out);
+    static bool parseAclPort(const std::string& text, int& out);
+    static bool aclAddressMatches(const std::string& rule, const std::string& ip);
+    bool aclAllows(const IPv4Packet& ip, uint16_t srcPort, uint16_t dstPort) const;
 };
