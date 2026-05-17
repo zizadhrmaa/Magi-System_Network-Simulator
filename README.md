@@ -93,6 +93,7 @@ Magi> R1 arp
 # L4 — TCP 3-Way Handshake + 4-Way Teardown
 Magi> H2 tcp_listen 80
 Magi> H1 tcp_connect 192.168.1.20 80
+Magi> H1 tcp_close 50000
 
 # L7 — HTTP + DNS
 Magi> H2 dns_add www.magi.com 192.168.1.20
