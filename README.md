@@ -130,7 +130,7 @@ Magi> exit
 │   └── milestone4/
 ├── test/
 │   ├── fixtures/
-│   ├── test_milestone_indicators.sh   # Test otomatis indikator M0-M4
+│   ├── test_all_indicators.sh         # Test otomatis indikator M0-M4
 │   ├── test_milestone3_hardening.sh   # Test reassembly/checksum/ACK TCP-UDP
 │   └── test_milestone4.sh             # Test integrasi DNS/HTTP/DHCP
 ├── topology.json
