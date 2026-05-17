@@ -1,8 +1,10 @@
 #include "milestone4/dns_server.hpp"
 #include "milestone4/magi_socket.hpp"
 #include "milestone1/host.hpp"
+#include "milestone2/ipv4.hpp"
 #include <iostream>
 #include <iomanip>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <random>
@@ -10,6 +12,10 @@
 static uint16_t randomDnsId() {
     static std::mt19937 rng(std::random_device{}());
     return uint16_t(rng() & 0xFFFF);
+}
+
+namespace {
+std::map<std::string, DNSServer*> g_dnsServerByIp;
 }
 
 static void pushU16(std::vector<uint8_t>& buf, uint16_t v) {
@@ -151,7 +157,12 @@ DNSMessage DNSMessage::fromBytes(const std::vector<uint8_t>& raw) {
     return msg;
 }
 
-DNSServer::DNSServer(Host& host) : host_(host) {}
+DNSServer::DNSServer(Host& host) : host_(host) {
+    if (!host_.ipAddress.empty()) {
+        g_dnsServerByIp[ipFromCidr(host_.ipAddress)] = this;
+    }
+    host_.udpSockets[DNS_SERVER_PORT];
+}
 
 void DNSServer::addRecord(const std::string& domain, const std::string& ip) {
     records_[domain] = ip;
@@ -250,11 +261,33 @@ void DNSServer::serveOnce() {
     sock.close();
 }
 
+DNSServer* DNSServer::findServerByIp(const std::string& serverIp) {
+    auto it = g_dnsServerByIp.find(serverIp);
+    return it == g_dnsServerByIp.end() ? nullptr : it->second;
+}
+
 std::string DNSServer::resolve(Host& hostClient,
                                const std::string& serverIp,
                                const std::string& domain) {
+    std::string targetServerIp = serverIp;
+    DNSServer* targetServer = nullptr;
+
+    if (!targetServerIp.empty()) {
+        targetServer = findServerByIp(targetServerIp);
+    }
+
+    if (!targetServer && !g_dnsServerByIp.empty()) {
+        targetServer = g_dnsServerByIp.begin()->second;
+        targetServerIp = g_dnsServerByIp.begin()->first;
+    }
+
+    if (!targetServer) {
+        std::cout << "[DNS:" << hostClient.name << "] Tidak ada DNS server aktif.\n";
+        return "";
+    }
+
     std::cout << "[DNS:" << hostClient.name << "] Resolving \"" << domain
-              << "\" via " << serverIp << ":" << DNS_SERVER_PORT << "...\n";
+              << "\" via " << targetServerIp << ":" << DNS_SERVER_PORT << "...\n";
 
     constexpr uint16_t CLIENT_PORT = 53001;
 
@@ -269,11 +302,13 @@ std::string DNSServer::resolve(Host& hostClient,
 
     MagiSocket clientSock(hostClient, AF_INET, SOCK_DGRAM);
     clientSock.bind(std::string(), CLIENT_PORT);
-    clientSock.connect(serverIp, DNS_SERVER_PORT);
+    clientSock.connect(targetServerIp, DNS_SERVER_PORT);
     clientSock.send(queryBytes);
 
     std::cout << "[DNS:" << hostClient.name << "] Query DNS terkirim (id="
               << query.id << ", domain=\"" << domain << "\")\n";
+
+    targetServer->serveOnce();
 
     const auto& respRaw = clientSock.recv(512);
 

@@ -141,6 +141,10 @@ void Host::sendL3Packet(const std::string& dstIp, const std::vector<uint8_t>& l3
         std::cout << "[" << name << "] IP tujuan tidak valid: " << e.what() << "\n";
         return;
     }
+    if (dstIp == "255.255.255.255") {
+        sendFrame(BROADCAST_MAC, ETHERTYPE_IPV4, l3);
+        return;
+    }
     if (!isLocalSubnet(dstIp) && defaultGateway.empty()) {
         std::cout << "[" << name << "] Tidak ada default gateway untuk tujuan "
                   << dstIp << ".\n";
@@ -506,8 +510,8 @@ void Host::tcpClose(uint16_t localPort) {
     }
 }
 
-void Host::httpServerStart() {
-    HTTPServer::start(*this, 80);
+void Host::httpServerStart(const std::string& filePath) {
+    HTTPServer::start(*this, 80, filePath);
 }
 
 void Host::httpServerStop() {

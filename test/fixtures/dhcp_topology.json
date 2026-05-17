@@ -1,0 +1,25 @@
+{
+  "hosts": [
+    {
+      "name": "H1",
+      "ip_address": "10.10.0.1/24",
+      "default_gateway": ""
+    },
+    {
+      "name": "H3",
+      "ip_address": "",
+      "default_gateway": ""
+    }
+  ],
+  "switches": [
+    {
+      "name": "SW1",
+      "num_ports": 8
+    }
+  ],
+  "routers": [],
+  "links": [
+    { "endpoints": ["H1:1", "SW1:1"], "delay": 1 },
+    { "endpoints": ["H3:1", "SW1:2"], "delay": 1 }
+  ]
+}

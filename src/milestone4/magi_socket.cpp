@@ -59,13 +59,17 @@ void MagiSocket::bind(std::string ip, uint16_t port) {
     ensureOpen();
     if (bound_) throw std::runtime_error("socket sudah bind");
     if (port == 0) port = allocateEphemeralPort();
-    if (ip.empty() || ip == "0.0.0.0") ip = defaultLocalIp();
+    if (ip.empty()) {
+        ip = (type_ == SOCK_DGRAM && (!host_ || host_->ipAddress.empty()))
+            ? "0.0.0.0"
+            : defaultLocalIp();
+    } else if (ip == "0.0.0.0" && type_ != SOCK_DGRAM) {
+        ip = defaultLocalIp();
+    }
 
     ipToBytes(ip);
     if (type_ == SOCK_STREAM && host_->isTCPLocalPortUsed(port))
         throw std::runtime_error("port TCP sudah digunakan");
-    if (type_ == SOCK_DGRAM && host_->udpSockets.count(port))
-        throw std::runtime_error("port UDP sudah digunakan");
 
     localIp_ = ip;
     localPort_ = port;
@@ -136,7 +140,10 @@ void MagiSocket::connect(std::string ip, uint16_t port) {
     ipToBytes(ip);
     if (port == 0) throw std::runtime_error("port tujuan tidak valid");
 
-    if (!bound_) bind(defaultLocalIp(), 0);
+    if (!bound_) {
+        if (type_ == SOCK_DGRAM && (!host_ || host_->ipAddress.empty())) bind("0.0.0.0", 0);
+        else bind(defaultLocalIp(), 0);
+    }
     remoteIp_ = ip;
     remotePort_ = port;
 

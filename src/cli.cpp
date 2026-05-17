@@ -5,14 +5,17 @@
 #include "milestone1/switch.hpp"
 #include "milestone1/router.hpp"
 #include "milestone4/dns_server.hpp"
+#include "milestone4/dhcp_server.hpp"
 #include <iostream>
 #include <map>
 #include <memory>
 #include <sstream>
 #include <algorithm>
 
-// Global DNS server registry: namaNode -> DNSServer
+// Global DNS server registry
 static std::map<std::string, std::unique_ptr<DNSServer>> g_dnsServers;
+// Global DHCP server registry
+static std::map<std::string, std::unique_ptr<DHCPServer>> g_dhcpServers;
 
 void CLI::printBanner() const {
     std::cout << R"(
@@ -67,7 +70,8 @@ void CLI::processCommand(const std::string& line) {
 
     static const std::vector<std::string> nodeSubcmds = {
         "ping", "traceroute", "tcp_connect", "tcp_close", "http_get", "http_server",
-        "dhcp_discover", "dns_add", "dns_records", "dns_serve", "route", "mac", "arp"
+        "dhcp_discover", "dhcp_configure", "dhcp_leases",
+        "dns_add", "dns_records", "dns_serve", "route", "mac", "arp"
     };
 
     auto& nodes = Simulator::getInstance().nodes;
@@ -158,14 +162,68 @@ void CLI::processCommand(const std::string& line) {
                     std::transform(action.begin(), action.end(), action.begin(), ::tolower);
 
                     if (action == "start") {
-                        host->httpServerStart();
+                        std::string filePath = args.size() >= 4 ? args[3] : "";
+                        host->httpServerStart(filePath);
                     } else if (action == "stop") {
                         host->httpServerStop();
                     } else {
                         std::cout << "Penggunaan: <host> http_server <start|stop>\n";
                     }
                 } else if (subcmd == "dhcp_discover") {
-                    std::cout << "[Stub] dhcp_discover tersedia di Milestone 4+.\n";
+                    std::string requestedServerIp = args.size() >= 3 ? args[2] : "";
+                    DHCPServer* srv = nullptr;
+
+                    for (auto& [name, node] : Simulator::getInstance().nodes) {
+                        if (node->type == NodeType::HOST) {
+                            auto h = std::dynamic_pointer_cast<Host>(node);
+                            auto it = g_dhcpServers.find(name);
+                            if (!h || it == g_dhcpServers.end() || !it->second) continue;
+
+                            if (!requestedServerIp.empty()) {
+                                if (ipFromCidr(h->ipAddress) == requestedServerIp) {
+                                    srv = it->second.get();
+                                    requestedServerIp = ipFromCidr(h->ipAddress);
+                                    break;
+                                }
+                            } else {
+                                srv = it->second.get();
+                                requestedServerIp = ipFromCidr(h->ipAddress);
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!srv) {
+                        if (requestedServerIp.empty()) {
+                            std::cout << "[DHCP] Tidak ada DHCP server aktif. Gunakan: <server> dhcp_configure ... terlebih dahulu.\n";
+                        } else {
+                            std::cout << "[DHCP] Tidak ada DHCP server aktif di " << requestedServerIp
+                                      << ". Gunakan: <server> dhcp_configure ... terlebih dahulu.\n";
+                        }
+                        return;
+                    }
+                    DHCPClient::discover(*host, requestedServerIp, srv);
+
+                } else if (subcmd == "dhcp_configure") {
+                    // Konfigurasi DHCP server di host ini
+                    // Penggunaan: <host> dhcp_configure <pool_start> <pool_end> <mask> <gateway>
+                    if (args.size() < 6) {
+                        std::cout << "Penggunaan: <host> dhcp_configure <pool_start> <pool_end> <mask> <gateway>\n";
+                        return;
+                    }
+                    auto& srv = g_dhcpServers[host->name];
+                    if (!srv) srv = std::make_unique<DHCPServer>(*host);
+                    std::string dns = args.size() >= 7 ? args[6] : "";
+                    srv->configure(args[2], args[3], args[4], args[5], dns);
+
+                } else if (subcmd == "dhcp_leases") {
+                    // Tampilkan lease table DHCP server di host ini
+                    auto it = g_dhcpServers.find(host->name);
+                    if (it == g_dhcpServers.end() || !it->second) {
+                        std::cout << "[DHCP] Tidak ada DHCP server aktif di " << host->name << ".\n";
+                    } else {
+                        it->second->showLeases();
+                    }
                 } else {
                     std::cout << "Error: subperintah '" << subcmd << "' tidak dikenal untuk host.\n";
                 }
@@ -272,7 +330,9 @@ Milestone 2+ (stub):
   <host>   tcp_close <local_port>
   <host>   http_get <url>
   <host>   http_server start [file]
-  <host>   dhcp_discover
+  <host>   dhcp_configure <pool_start> <pool_end> <mask> <gateway> 
+  <host>   dhcp_discover [server_ip]  
+  <host>   dhcp_leases                
   <host>   dns_add <domain> <ip>   
   <host>   dns_records            
   <host>   dns_serve              

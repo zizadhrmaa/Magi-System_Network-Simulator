@@ -70,7 +70,7 @@ public:
     TCPSocket* findTCPConnection(const TCPConnectionKey& key);
     const TCPSocket* findTCPConnection(const TCPConnectionKey& key) const;
 
-    void httpServerStart();
+    void httpServerStart(const std::string& filePath = "");
     void httpServerStop();
     void httpGet(const std::string& url);
 

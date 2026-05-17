@@ -87,4 +87,5 @@ private:
 
     // Buat DNS response dari query yang diterima
     DNSMessage buildResponse(const DNSMessage& query) const;
+    static DNSServer* findServerByIp(const std::string& serverIp);
 };
