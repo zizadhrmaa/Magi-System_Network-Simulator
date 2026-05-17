@@ -38,8 +38,23 @@ TCPSegment TCPSegment::decode(const std::vector<uint8_t>& raw) {
     return s;
 }
 
+TCPSegment TCPSegment::decode(const std::vector<uint8_t>& raw,
+                              const std::string& srcIp, const std::string& dstIp) {
+    if (!isChecksumValid(srcIp, dstIp, raw))
+        throw std::runtime_error("TCP checksum tidak valid");
+    return decode(raw);
+}
+
 std::shared_ptr<Packet> TCPSegment::fromBytes(const std::vector<uint8_t>& raw) const {
     return std::make_shared<TCPSegment>(decode(raw));
+}
+
+bool TCPSegment::isChecksumValid(const std::string& srcIp, const std::string& dstIp,
+                                 const std::vector<uint8_t>& tcpBytes) {
+    if (tcpBytes.size() < 20) return false;
+    uint8_t dataOffset = (tcpBytes[12] >> 4) * 4;
+    if (dataOffset < 20 || tcpBytes.size() < dataOffset) return false;
+    return calcChecksum(srcIp, dstIp, tcpBytes) == 0;
 }
 
 uint16_t TCPSegment::calcChecksum(const std::string& srcIp, const std::string& dstIp,
