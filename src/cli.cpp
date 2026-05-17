@@ -4,9 +4,18 @@
 #include "milestone1/host.hpp"
 #include "milestone1/switch.hpp"
 #include "milestone1/router.hpp"
+#include "milestone4/dns_server.hpp"
+#include "milestone4/dhcp_server.hpp"
 #include <iostream>
+#include <map>
+#include <memory>
 #include <sstream>
 #include <algorithm>
+
+// Global DNS server registry
+static std::map<std::string, std::unique_ptr<DNSServer>> g_dnsServers;
+// Global DHCP server registry
+static std::map<std::string, std::unique_ptr<DHCPServer>> g_dhcpServers;
 
 void CLI::printBanner() const {
     std::cout << R"(
@@ -60,8 +69,9 @@ void CLI::processCommand(const std::string& line) {
     else if (cmd == "exit" || cmd == "quit"){ running_ = false;  return; }
 
     static const std::vector<std::string> nodeSubcmds = {
-        "ping", "traceroute", "tcp_connect", "http_get", "http_server",
-        "dhcp_discover", "route", "mac", "arp"
+        "ping", "traceroute", "tcp_connect", "tcp_close", "http_get", "http_server",
+        "dhcp_discover", "dhcp_configure", "dhcp_leases",
+        "dns_add", "dns_records", "dns_serve", "route", "mac", "arp"
     };
 
     auto& nodes = Simulator::getInstance().nodes;
@@ -96,6 +106,14 @@ void CLI::processCommand(const std::string& line) {
                     } catch (...) {
                         std::cout << "Error: port harus angka valid.\n";
                     }
+                } else if (subcmd == "tcp_close") {
+                    if (args.size() < 3) { std::cout << "Penggunaan: <host> tcp_close <local_port>\n"; return; }
+                    try {
+                        uint16_t port = uint16_t(std::stoi(args[2]));
+                        host->tcpClose(port);
+                    } catch (...) {
+                        std::cout << "Error: port harus angka valid.\n";
+                    }
                 } else if (subcmd == "tcp_listen") {
                     if (args.size() < 3) { std::cout << "Penggunaan: <host> tcp_listen <port>\n"; return; }
                     try {
@@ -105,11 +123,107 @@ void CLI::processCommand(const std::string& line) {
                         std::cout << "Error: port harus angka valid.\n";
                     }
                 } else if (subcmd == "http_get") {
-                    std::cout << "[Stub] http_get tersedia di Milestone 4+.\n";
+                    if (args.size() < 3) {
+                        std::cout << "Penggunaan: <host> http_get <url>\n";
+                        return;
+                    }
+
+                    host->httpGet(args[2]);
+
+                } else if (subcmd == "dns_add") {
+                    if (args.size() < 4) {
+                        std::cout << "Penggunaan: <host> dns_add <domain> <ip>\n";
+                        return;
+                    }
+                    auto& srv = g_dnsServers[host->name];
+                    if (!srv) srv = std::make_unique<DNSServer>(*host);
+                    srv->addRecord(args[2], args[3]);
+
+                } else if (subcmd == "dns_records") {
+                    auto it = g_dnsServers.find(host->name);
+                    if (it == g_dnsServers.end() || !it->second) {
+                        std::cout << "[DNS] Tidak ada DNS server aktif di " << host->name << ".\n";
+                    } else {
+                        it->second->showRecords();
+                    }
+
+                } else if (subcmd == "dns_serve") {
+                    auto& srv = g_dnsServers[host->name];
+                    if (!srv) srv = std::make_unique<DNSServer>(*host);
+                    srv->serveOnce();
+
                 } else if (subcmd == "http_server") {
-                    std::cout << "[Stub] http_server tersedia di Milestone 4+.\n";
+                    if (args.size() < 3) {
+                        std::cout << "Penggunaan: <host> http_server <start|stop>\n";
+                        return;
+                    }
+
+                    std::string action = args[2];
+                    std::transform(action.begin(), action.end(), action.begin(), ::tolower);
+
+                    if (action == "start") {
+                        std::string filePath = args.size() >= 4 ? args[3] : "";
+                        host->httpServerStart(filePath);
+                    } else if (action == "stop") {
+                        host->httpServerStop();
+                    } else {
+                        std::cout << "Penggunaan: <host> http_server <start|stop>\n";
+                    }
                 } else if (subcmd == "dhcp_discover") {
-                    std::cout << "[Stub] dhcp_discover tersedia di Milestone 4+.\n";
+                    std::string requestedServerIp = args.size() >= 3 ? args[2] : "";
+                    DHCPServer* srv = nullptr;
+
+                    for (auto& [name, node] : Simulator::getInstance().nodes) {
+                        if (node->type == NodeType::HOST) {
+                            auto h = std::dynamic_pointer_cast<Host>(node);
+                            auto it = g_dhcpServers.find(name);
+                            if (!h || it == g_dhcpServers.end() || !it->second) continue;
+
+                            if (!requestedServerIp.empty()) {
+                                if (ipFromCidr(h->ipAddress) == requestedServerIp) {
+                                    srv = it->second.get();
+                                    requestedServerIp = ipFromCidr(h->ipAddress);
+                                    break;
+                                }
+                            } else {
+                                srv = it->second.get();
+                                requestedServerIp = ipFromCidr(h->ipAddress);
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!srv) {
+                        if (requestedServerIp.empty()) {
+                            std::cout << "[DHCP] Tidak ada DHCP server aktif. Gunakan: <server> dhcp_configure ... terlebih dahulu.\n";
+                        } else {
+                            std::cout << "[DHCP] Tidak ada DHCP server aktif di " << requestedServerIp
+                                      << ". Gunakan: <server> dhcp_configure ... terlebih dahulu.\n";
+                        }
+                        return;
+                    }
+                    DHCPClient::discover(*host, requestedServerIp, srv);
+
+                } else if (subcmd == "dhcp_configure") {
+                    // Konfigurasi DHCP server di host ini
+                    // Penggunaan: <host> dhcp_configure <pool_start> <pool_end> <mask> <gateway>
+                    if (args.size() < 6) {
+                        std::cout << "Penggunaan: <host> dhcp_configure <pool_start> <pool_end> <mask> <gateway>\n";
+                        return;
+                    }
+                    auto& srv = g_dhcpServers[host->name];
+                    if (!srv) srv = std::make_unique<DHCPServer>(*host);
+                    std::string dns = args.size() >= 7 ? args[6] : "";
+                    srv->configure(args[2], args[3], args[4], args[5], dns);
+
+                } else if (subcmd == "dhcp_leases") {
+                    // Tampilkan lease table DHCP server di host ini
+                    auto it = g_dhcpServers.find(host->name);
+                    if (it == g_dhcpServers.end() || !it->second) {
+                        std::cout << "[DHCP] Tidak ada DHCP server aktif di " << host->name << ".\n";
+                    } else {
+                        it->second->showLeases();
+                    }
                 } else {
                     std::cout << "Error: subperintah '" << subcmd << "' tidak dikenal untuk host.\n";
                 }
@@ -213,9 +327,15 @@ Milestone 1 (L2):
 Milestone 2+ (stub):
   <host>   traceroute <ip>
   <host>   tcp_connect <ip> <port>
+  <host>   tcp_close <local_port>
   <host>   http_get <url>
   <host>   http_server start [file]
-  <host>   dhcp_discover
+  <host>   dhcp_configure <pool_start> <pool_end> <mask> <gateway> 
+  <host>   dhcp_discover [server_ip]  
+  <host>   dhcp_leases                
+  <host>   dns_add <domain> <ip>   
+  <host>   dns_records            
+  <host>   dns_serve              
   <router> route
   <router> arp
 

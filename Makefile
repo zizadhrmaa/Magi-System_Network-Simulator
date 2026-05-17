@@ -17,11 +17,15 @@ SRCS := src/main.cpp \
         src/milestone2/icmp.cpp \
         src/milestone3/tcp.cpp \
         src/milestone3/tcp_socket.cpp \
-        src/milestone3/udp.cpp
+        src/milestone3/udp.cpp \
+        src/milestone4/magi_socket.cpp \
+        src/milestone4/dns_server.cpp \
+        src/milestone4/http.cpp \
+         src/milestone4/dhcp_server.cpp
 
 OBJS := $(SRCS:.cpp=.o)
 
-.PHONY: all run clean
+.PHONY: all run clean test
 
 all: $(TARGET)
 
@@ -34,6 +38,9 @@ $(TARGET): $(OBJS)
 
 run: all
 	./$(TARGET)
+
+test: all
+	bash test/test_milestone4.sh
 
 clean:
 	find src -name "*.o" -delete
