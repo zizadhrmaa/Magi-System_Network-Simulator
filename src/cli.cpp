@@ -11,6 +11,7 @@
 #include <memory>
 #include <sstream>
 #include <algorithm>
+#include <stdexcept>
 
 // Global DNS server registry
 static std::map<std::string, std::unique_ptr<DNSServer>> g_dnsServers;
@@ -63,6 +64,7 @@ void CLI::processCommand(const std::string& line) {
     else if (cmd == "link")                 { cmdLink(args);     return; }
     else if (cmd == "unlink")               { cmdUnlink(args);   return; }
     else if (cmd == "topology")             { cmdTopology(args); return; }
+    else if (cmd == "visualize")            { cmdVisualize(args); return; }
     else if (cmd == "save")                 { cmdSave(args);     return; }
     else if (cmd == "load")                 { cmdLoad(args);     return; }
     else if (cmd == "help" || cmd == "?")   { cmdHelp();         return; }
@@ -71,7 +73,7 @@ void CLI::processCommand(const std::string& line) {
     static const std::vector<std::string> nodeSubcmds = {
         "ping", "traceroute", "tcp_listen", "tcp_connect", "tcp_close", "http_get", "http_server",
         "dhcp_discover", "dhcp_configure", "dhcp_leases",
-        "dns_add", "dns_records", "dns_serve", "route", "mac", "arp"
+        "dns_add", "dns_records", "dns_serve", "route", "mac", "arp", "acl"
     };
 
     auto& nodes = Simulator::getInstance().nodes;
@@ -91,8 +93,20 @@ void CLI::processCommand(const std::string& line) {
                 auto host = std::dynamic_pointer_cast<Host>(node);
                 if (!host) { std::cout << "Error: node bukan Host.\n"; return; }
                 if (subcmd == "ping") {
-                    if (args.size() < 3) { std::cout << "Penggunaan: <host> ping <ip>\n"; return; }
-                    host->ping(args[2]);
+                    if (args.size() < 3) { std::cout << "Penggunaan: <host> ping <ip> [payload_bytes]\n"; return; }
+                    size_t payloadSize = 4;
+                    if (args.size() >= 4) {
+                        try {
+                            size_t parsed = 0;
+                            unsigned long val = std::stoul(args[3], &parsed);
+                            if (parsed != args[3].size()) throw std::runtime_error("bad");
+                            payloadSize = static_cast<size_t>(val);
+                        } catch (...) {
+                            std::cout << "Error: payload_bytes harus angka non-negatif.\n";
+                            return;
+                        }
+                    }
+                    host->ping(args[2], payloadSize);
                 } else if (subcmd == "traceroute") {
                     if (args.size() < 3) { std::cout << "Penggunaan: <host> traceroute <ip>\n"; return; }
                     host->traceroute(args[2]);
@@ -239,6 +253,23 @@ void CLI::processCommand(const std::string& line) {
                 if (!router) { std::cout << "Error: node bukan Router.\n"; return; }
                 if      (subcmd == "route") router->showRoutingTable();
                 else if (subcmd == "arp")   router->showArpCache();
+                else if (subcmd == "acl") {
+                    if (args.size() == 2 || (args.size() >= 3 && args[2] == "show")) {
+                        router->showAclRules();
+                    } else if (args.size() >= 3 && args[2] == "clear") {
+                        router->clearAclRules();
+                    } else if (args.size() >= 7 && args[2] == "add") {
+                        std::string srcPort = args.size() >= 8 ? args[7] : "any";
+                        std::string dstPort = args.size() >= 9 ? args[8] : "any";
+                        router->addAclRule(args[3], args[4], args[5], args[6], srcPort, dstPort);
+                    } else {
+                        std::cout << "Penggunaan:\n"
+                                  << "  <router> acl\n"
+                                  << "  <router> acl show\n"
+                                  << "  <router> acl clear\n"
+                                  << "  <router> acl add <permit|deny> <any|icmp|tcp|udp> <src|any> <dst|any> [src_port|any] [dst_port|any]\n";
+                    }
+                }
                 else std::cout << "Error: subperintah '" << subcmd << "' tidak dikenal untuk router.\n";
             }
             return;
@@ -267,8 +298,9 @@ void CLI::cmdCreate(const std::vector<std::string>& args) {
 }
 
 void CLI::cmdLink(const std::vector<std::string>& args) {
-    if (args.size() < 3) { std::cout << "Penggunaan: link <dev1>[:<port>] <dev2>[:<port>] [delay_ms]\n"; return; }
+    if (args.size() < 3) { std::cout << "Penggunaan: link <dev1>[:<port>] <dev2>[:<port>] [delay_ms] [mtu]\n"; return; }
     int delay = 0;
+    int mtu = DEFAULT_LINK_MTU;
     if (args.size() >= 4) {
         try {
             size_t parsed = 0;
@@ -286,7 +318,24 @@ void CLI::cmdLink(const std::vector<std::string>& args) {
             return;
         }
     }
-    Simulator::getInstance().linkDevices(args[1], args[2], delay);
+    if (args.size() >= 5) {
+        try {
+            size_t parsed = 0;
+            mtu = std::stoi(args[4], &parsed);
+            if (parsed != args[4].size()) {
+                std::cout << "Error: mtu harus angka bulat minimal 28.\n";
+                return;
+            }
+        } catch (...) {
+            std::cout << "Error: mtu harus angka bulat minimal 28.\n";
+            return;
+        }
+        if (mtu < 28) {
+            std::cout << "Error: mtu harus minimal 28 byte.\n";
+            return;
+        }
+    }
+    Simulator::getInstance().linkDevices(args[1], args[2], delay, mtu);
 }
 
 void CLI::cmdUnlink(const std::vector<std::string>& args) {
@@ -297,6 +346,10 @@ void CLI::cmdUnlink(const std::vector<std::string>& args) {
 void CLI::cmdTopology(const std::vector<std::string>& args) {
     (void)args;
     Simulator::getInstance().printTopology();
+}
+
+void CLI::cmdVisualize(const std::vector<std::string>& args) {
+    Simulator::getInstance().visualize(args.size() >= 2 ? args[1] : "topology.dot");
 }
 
 void CLI::cmdSave(const std::vector<std::string>& args) {
@@ -313,14 +366,15 @@ void CLI::cmdHelp() {
 
 Manajemen Topologi (Milestone 0):
   create <host|switch|router> <nama>
-  link   <dev1>[:<port>] <dev2>[:<port>] [delay_ms]
+  link   <dev1>[:<port>] <dev2>[:<port>] [delay_ms] [mtu]
   unlink <dev1>[:<port>] <dev2>[:<port>]
   topology
+  visualize [file.dot]
   save   [file.json]
   load   [file.json]
 
 Milestone 1 — Data Link Layer:
-  <host>   ping <ip>
+  <host>   ping <ip> [payload_bytes]
   <host>   arp
   <switch> mac
 
@@ -328,6 +382,9 @@ Milestone 2 — Network Layer:
   <host>   traceroute <ip>
   <router> route
   <router> arp
+  <router> acl
+  <router> acl add <permit|deny> <any|icmp|tcp|udp> <src|any> <dst|any> [src_port|any] [dst_port|any]
+  <router> acl clear
 
 Milestone 3 — Transport Layer:
   <host>   tcp_listen <port>
@@ -344,6 +401,10 @@ Milestone 4 — Socket API & Application Layer:
   <host>   dhcp_configure <pool_start> <pool_end> <mask> <gateway> [dns]
   <host>   dhcp_discover [server_ip]
   <host>   dhcp_leases
+
+Bonus:
+  visualize [file.dot]
+  link H1 SW1:1 0 68
 
 Umum:
   help / ?

@@ -13,6 +13,7 @@ private:
     void cmdLink   (const std::vector<std::string>& args);
     void cmdUnlink (const std::vector<std::string>& args);
     void cmdTopology(const std::vector<std::string>& args);
+    void cmdVisualize(const std::vector<std::string>& args);
     void cmdSave   (const std::vector<std::string>& args);
     void cmdLoad   (const std::vector<std::string>& args);
     void cmdHelp   ();

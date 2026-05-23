@@ -24,12 +24,14 @@ public:
 
     bool linkDevices(const std::string& endpoint1,
                      const std::string& endpoint2,
-                     int delayMs = 0);
+                     int delayMs = 0,
+                     int mtu = DEFAULT_LINK_MTU);
 
     bool unlinkDevices(const std::string& endpoint1,
                        const std::string& endpoint2);
 
     void printTopology() const;
+    bool visualize(const std::string& filename = "topology.dot") const;
 
     bool save(const std::string& filename = "topology.json") const;
 
