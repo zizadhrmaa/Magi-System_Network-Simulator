@@ -1,6 +1,7 @@
 #include "milestone1/host.hpp"
 #include "milestone4/http.hpp"
 #include "milestone0/interface.hpp"
+#include "milestone0/link.hpp"
 #include <iostream>
 #include <iomanip>
 #include <stdexcept>
@@ -68,6 +69,83 @@ void Host::processArp(const ARPMessage& arp) {
     }
 }
 
+std::vector<std::vector<uint8_t>> Host::fragmentForOutgoingLink(const std::vector<uint8_t>& l3, const Interface& out) const {
+    if (!out.link || out.link->mtu <= 0 || static_cast<size_t>(out.link->mtu) >= l3.size()) {
+        return {l3};
+    }
+
+    try {
+        IPv4Packet ip = IPv4Packet::decode(l3);
+        auto fragments = ip.fragment(static_cast<size_t>(out.link->mtu));
+        if (fragments.size() <= 1) return {l3};
+
+        std::vector<std::vector<uint8_t>> bytes;
+        bytes.reserve(fragments.size());
+        std::cout << "[" << name << "] Fragmentasi IPv4 id=" << ip.id
+                  << ": " << l3.size() << " bytes > MTU " << out.link->mtu
+                  << " -> " << fragments.size() << " fragment(s)\n";
+        for (const auto& frag : fragments) {
+            std::cout << "[" << name << "]   Frag offset=" << (frag.fragmentOffset * 8)
+                      << " len=" << frag.payload.size()
+                      << " MF=" << (frag.moreFragments ? "1" : "0") << "\n";
+            bytes.push_back(frag.toBytes());
+        }
+        return bytes;
+    } catch (std::exception& e) {
+        std::cout << "[" << name << "] Fragmentasi IPv4 gagal: " << e.what()
+                  << " — paket di-drop.\n";
+        return {};
+    }
+}
+
+bool Host::reassembleIPv4Fragment(const IPv4Packet& fragment, IPv4Packet& reassembled) {
+    if (!fragment.isFragmented()) {
+        reassembled = fragment;
+        return true;
+    }
+
+    FragmentKey key{fragment.srcIp, fragment.dstIp, fragment.id, fragment.protocol};
+    FragmentBuffer& buffer = fragmentBuffers[key];
+    size_t offsetBytes = static_cast<size_t>(fragment.fragmentOffset) * 8;
+
+    buffer.chunks[offsetBytes] = fragment.payload;
+    if (!fragment.moreFragments) {
+        buffer.haveLast = true;
+        buffer.totalLen = offsetBytes + fragment.payload.size();
+    }
+
+    std::cout << "[" << name << "] Fragmen IPv4 diterima id=" << fragment.id
+              << " offset=" << offsetBytes
+              << " len=" << fragment.payload.size()
+              << " MF=" << (fragment.moreFragments ? "1" : "0") << "\n";
+
+    if (!buffer.haveLast) return false;
+
+    std::vector<uint8_t> assembled;
+    size_t cursor = 0;
+    for (const auto& [offset, data] : buffer.chunks) {
+        if (offset > cursor) return false;
+        if (offset + data.size() <= cursor) continue;
+        size_t start = cursor - offset;
+        assembled.insert(assembled.end(), data.begin() + static_cast<std::ptrdiff_t>(start), data.end());
+        cursor = offset + data.size();
+        if (cursor >= buffer.totalLen) break;
+    }
+
+    if (cursor < buffer.totalLen) return false;
+
+    reassembled = fragment;
+    reassembled.moreFragments = false;
+    reassembled.fragmentOffset = 0;
+    reassembled.dontFragment = false;
+    reassembled.payload = std::move(assembled);
+    fragmentBuffers.erase(key);
+
+    std::cout << "[" << name << "] Reassembly IPv4 selesai id=" << reassembled.id
+              << " total_payload=" << reassembled.payload.size() << " bytes\n";
+    return true;
+}
+
 void Host::processICMP(const std::string& srcIp, const ICMPMessage& icmp, int ttl) {
     if (icmp.isEchoRequest()) {
         auto reply = ICMPMessage::makeEchoReply(icmp.identifier, icmp.sequence, icmp.payload);
@@ -93,6 +171,12 @@ void Host::processIPv4(const EthernetFrame& frame) {
         return;
     }
     if (ip.dstIp != myIp() && ip.dstIp != "255.255.255.255") return;
+
+    if (ip.isFragmented()) {
+        IPv4Packet full;
+        if (!reassembleIPv4Fragment(ip, full)) return;
+        ip = full;
+    }
 
     if (ip.protocol == IPPROTO_ICMP) {
         try {
@@ -141,8 +225,18 @@ void Host::sendL3Packet(const std::string& dstIp, const std::vector<uint8_t>& l3
         std::cout << "[" << name << "] IP tujuan tidak valid: " << e.what() << "\n";
         return;
     }
+    Interface* out = getOutInterface();
+    if (!out) {
+        std::cout << "[" << name << "] Tidak ada interface aktif.\n";
+        return;
+    }
+
+    auto packets = fragmentForOutgoingLink(l3, *out);
+    if (packets.empty()) return;
+
     if (dstIp == "255.255.255.255") {
-        sendFrame(BROADCAST_MAC, ETHERTYPE_IPV4, l3);
+        for (const auto& pkt : packets)
+            sendFrame(BROADCAST_MAC, ETHERTYPE_IPV4, pkt);
         return;
     }
     if (!isLocalSubnet(dstIp) && defaultGateway.empty()) {
@@ -157,16 +251,19 @@ void Host::sendL3Packet(const std::string& dstIp, const std::vector<uint8_t>& l3
     }
     std::string mac     = arpCache.lookup(nextHop);
     if (!mac.empty()) {
-        sendFrame(mac, ETHERTYPE_IPV4, l3);
+        for (const auto& pkt : packets)
+            sendFrame(mac, ETHERTYPE_IPV4, pkt);
     } else {
         std::cout << "[" << name << "] MAC " << nextHop
-                  << " belum diketahui — paket diantrekan.\n";
-        arpCache.enqueue(nextHop, l3);
+                  << " belum diketahui — " << packets.size()
+                  << " paket diantrekan.\n";
+        for (const auto& pkt : packets)
+            arpCache.enqueue(nextHop, pkt);
         sendArpRequest(nextHop);
     }
 }
 
-void Host::ping(const std::string& dstIp) {
+void Host::ping(const std::string& dstIp, size_t payloadSize) {
     if (ipAddress.empty()) {
         std::cout << "[" << name << "] Error: IP belum dikonfigurasi.\n";
         return;
@@ -181,6 +278,11 @@ void Host::ping(const std::string& dstIp) {
     uint16_t seq = 1;
 
     auto icmp = ICMPMessage::makeEchoRequest(id, seq);
+    if (payloadSize != icmp.payload.size()) {
+        icmp.payload.resize(payloadSize);
+        for (size_t i = 0; i < icmp.payload.size(); ++i)
+            icmp.payload[i] = static_cast<uint8_t>('A' + (i % 26));
+    }
     IPv4Packet ipPkt(myIp(), dstIp, IPPROTO_ICMP, icmp.toBytes());
 
     std::cout << "[" << name << "] Mengirim ICMP Echo Request ke " << dstIp

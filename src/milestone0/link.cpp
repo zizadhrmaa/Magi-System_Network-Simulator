@@ -5,8 +5,8 @@
 #include <thread>
 #include <chrono>
 
-Link::Link(Interface* a, Interface* b, int delayMs)
-    : interfaceA(a), interfaceB(b), delayMs(delayMs) {
+Link::Link(Interface* a, Interface* b, int delayMs, int mtu)
+    : interfaceA(a), interfaceB(b), delayMs(delayMs), mtu(mtu) {
     if (a) a->link = this;
     if (b) b->link = this;
 }
