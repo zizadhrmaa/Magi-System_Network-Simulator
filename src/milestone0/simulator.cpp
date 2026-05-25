@@ -378,6 +378,17 @@ bool Simulator::save(const std::string& filename) const {
                 }
                 n["acl_rules"] = aclArr;
             }
+
+            if (router && router->natConfig.enabled) {
+                Json nat(Json::Object{});
+                nat["enabled"] = Json(true);
+                nat["inside_port"] = Json(router->natConfig.insidePort);
+                nat["outside_port"] = Json(router->natConfig.outsidePort);
+                if (!router->natConfig.publicIp.empty())
+                    nat["public_ip"] = Json(router->natConfig.publicIp);
+                n["nat"] = nat;
+            }
+
             routers.push_back(n);
         }
     }
@@ -459,6 +470,9 @@ bool Simulator::visualize(const std::string& filename) const {
                 }
                 if (!router->aclRules.empty())
                     label += "\nACL: " + std::to_string(router->aclRules.size()) + " rule(s)";
+                if (router->natConfig.enabled)
+                    label += "\nNAT: P" + std::to_string(router->natConfig.insidePort)
+                           + " -> P" + std::to_string(router->natConfig.outsidePort);
             }
         }
 
@@ -588,6 +602,17 @@ bool Simulator::load(const std::string& filename) {
                     std::string sport  = ar.contains("src_port") ? std::to_string(ar["src_port"].get_int()) : "any";
                     std::string dport  = ar.contains("dst_port") ? std::to_string(ar["dst_port"].get_int()) : "any";
                     router->addAclRule(action, proto, src, dst, sport, dport);
+                }
+            }
+
+            if (router && r.contains("nat")) {
+                const Json& nat = r["nat"];
+                bool enabled = nat.contains("enabled") ? nat["enabled"].get_bool() : true;
+                if (enabled) {
+                    int insidePort = nat.contains("inside_port") ? nat["inside_port"].get_int() : -1;
+                    int outsidePort = nat.contains("outside_port") ? nat["outside_port"].get_int() : -1;
+                    std::string publicIp = nat.contains("public_ip") ? nat["public_ip"].get_string() : "";
+                    router->configureNat(insidePort, outsidePort, publicIp);
                 }
             }
         }
