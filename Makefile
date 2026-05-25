@@ -45,6 +45,7 @@ test: all
 	bash test/test_milestone4.sh
 	bash test/test_bonus_visualizer_acl.sh
 	bash test/test_bonus_fragmentation.sh
+	bash test/test_bonus_nat.sh
 
 clean:
 	find src -name "*.o" -delete
