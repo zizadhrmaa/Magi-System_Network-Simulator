@@ -269,6 +269,29 @@ void CLI::processCommand(const std::string& line) {
                                   << "  <router> acl clear\n"
                                   << "  <router> acl add <permit|deny> <any|icmp|tcp|udp> <src|any> <dst|any> [src_port|any] [dst_port|any]\n";
                     }
+                } else if (subcmd == "nat") {
+                    if (args.size() == 2 || (args.size() >= 3 && args[2] == "show")) {
+                        router->showNat();
+                    } else if (args.size() >= 3 && args[2] == "disable") {
+                        router->disableNat();
+                    } else if (args.size() >= 5 && args[2] == "enable") {
+                        try {
+                            size_t p1 = 0, p2 = 0;
+                            int insidePort = std::stoi(args[3], &p1);
+                            int outsidePort = std::stoi(args[4], &p2);
+                            if (p1 != args[3].size() || p2 != args[4].size()) throw std::invalid_argument("port");
+                            std::string publicIp = args.size() >= 6 ? args[5] : "";
+                            router->configureNat(insidePort, outsidePort, publicIp);
+                        } catch (...) {
+                            std::cout << "Penggunaan: <router> nat enable <inside_port> <outside_port> [public_ip]\n";
+                        }
+                    } else {
+                        std::cout << "Penggunaan:\n"
+                                  << "  <router> nat\n"
+                                  << "  <router> nat show\n"
+                                  << "  <router> nat enable <inside_port> <outside_port> [public_ip]\n"
+                                  << "  <router> nat disable\n";
+                    }
                 }
                 else std::cout << "Error: subperintah '" << subcmd << "' tidak dikenal untuk router.\n";
             }
@@ -385,6 +408,9 @@ Milestone 2 — Network Layer:
   <router> acl
   <router> acl add <permit|deny> <any|icmp|tcp|udp> <src|any> <dst|any> [src_port|any] [dst_port|any]
   <router> acl clear
+  <router> nat
+  <router> nat enable <inside_port> <outside_port> [public_ip]
+  <router> nat disable
 
 Milestone 3 — Transport Layer:
   <host>   tcp_listen <port>
@@ -402,9 +428,13 @@ Milestone 4 — Socket API & Application Layer:
   <host>   dhcp_discover [server_ip]
   <host>   dhcp_leases
 
-Bonus:
+Milestone 5 Bonus:
   visualize [file.dot]
-  link H1 SW1:1 0 68
+  <router> acl / acl show / acl clear
+  <router> acl add deny tcp any 10.0.0.5 any 80
+  <router> acl add deny icmp 192.168.1.0/24 10.0.0.0/8
+  <router> nat enable 1 2 203.0.113.1
+  link H1 SW1:1 0 68       # contoh MTU kecil untuk IP fragmentation
 
 Umum:
   help / ?
