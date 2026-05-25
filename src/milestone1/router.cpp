@@ -152,6 +152,299 @@ void Router::showAclRules() const {
     std::cout << "==============================\n\n";
 }
 
+bool Router::configureNat(int insidePort, int outsidePort, const std::string& publicIp) {
+    if (insidePort <= 0 || outsidePort <= 0 || insidePort == outsidePort) {
+        std::cout << "[" << name << "] NAT error: inside_port dan outside_port harus valid dan berbeda.\n";
+        return false;
+    }
+    if (!publicIp.empty()) {
+        try { ipToBytes(ipFromCidr(publicIp)); }
+        catch (std::exception& e) {
+            std::cout << "[" << name << "] NAT error: public_ip tidak valid: " << e.what() << "\n";
+            return false;
+        }
+    }
+    if (interfaces.find(insidePort) == interfaces.end()) getOrCreateInterface(insidePort);
+    if (interfaces.find(outsidePort) == interfaces.end()) getOrCreateInterface(outsidePort);
+
+    natConfig.enabled = true;
+    natConfig.insidePort = insidePort;
+    natConfig.outsidePort = outsidePort;
+    natConfig.publicIp = publicIp.empty() ? "" : ipFromCidr(publicIp);
+    natConfig.nextPatPort = 40000;
+    natMappings.clear();
+
+    std::cout << "[" << name << "] NAT/PAT aktif: inside Port" << insidePort
+              << " -> outside Port" << outsidePort;
+    std::string pub = natPublicIp();
+    if (!pub.empty()) std::cout << " public_ip=" << pub;
+    std::cout << "\n";
+    return true;
+}
+
+void Router::disableNat() {
+    natConfig = NatConfig{};
+    natMappings.clear();
+    std::cout << "[" << name << "] NAT/PAT dimatikan.\n";
+}
+
+void Router::showNat() const {
+    std::cout << "\n=== NAT/PAT: " << name << " ===\n";
+    if (!natConfig.enabled) {
+        std::cout << "  disabled\n";
+    } else {
+        std::cout << "  inside  : Port" << natConfig.insidePort << "\n";
+        std::cout << "  outside : Port" << natConfig.outsidePort << "\n";
+        std::cout << "  public  : " << natPublicIp() << "\n";
+        if (natMappings.empty()) {
+            std::cout << "  mappings: (kosong)\n";
+        } else {
+            std::cout << "  mappings:\n";
+            for (const auto& m : natMappings) {
+                std::string proto = m.protocol == IPPROTO_TCP ? "tcp" : (m.protocol == IPPROTO_UDP ? "udp" : "icmp");
+                std::cout << "    " << proto << " " << m.insideIp << ":" << m.insidePort
+                          << " -> " << natPublicIp() << ":" << m.publicPort
+                          << " <-> " << m.remoteIp;
+                if (m.remotePort) std::cout << ":" << m.remotePort;
+                std::cout << "\n";
+            }
+        }
+    }
+    std::cout << "==============================\n\n";
+}
+
+std::string Router::natPublicIp() const {
+    if (!natConfig.publicIp.empty()) return natConfig.publicIp;
+    if (natConfig.outsidePort > 0) {
+        for (const auto& l3 : configuredL3Interfaces()) {
+            if (l3.port == natConfig.outsidePort && !l3.ipAddress.empty()) {
+                try { return ipFromCidr(l3.ipAddress); } catch (...) {}
+            }
+        }
+        auto it = interfaces.find(natConfig.outsidePort);
+        if (it != interfaces.end() && !it->second->ipAddress.empty()) {
+            try { return ipFromCidr(it->second->ipAddress); } catch (...) {}
+        }
+    }
+    return "";
+}
+
+bool Router::isNatInsidePort(int port) const {
+    return natConfig.enabled && port == natConfig.insidePort;
+}
+
+bool Router::isNatOutsidePort(int port) const {
+    return natConfig.enabled && port == natConfig.outsidePort;
+}
+
+uint16_t Router::allocateNatPort() {
+    for (uint32_t attempts = 0; attempts < 20000; ++attempts) {
+        uint16_t port = natConfig.nextPatPort++;
+        if (natConfig.nextPatPort > 60999 || natConfig.nextPatPort < 40000) natConfig.nextPatPort = 40000;
+        bool used = false;
+        for (const auto& m : natMappings) {
+            if (m.publicPort == port) { used = true; break; }
+        }
+        if (!used) return port;
+    }
+    return 0;
+}
+
+bool Router::rewriteTcpSource(IPv4Packet& ip, uint16_t newSrcPort, const std::string& newSrcIp) const {
+    try {
+        auto tcp = TCPSegment::decode(ip.payload);
+        tcp.srcPort = newSrcPort;
+        auto raw = tcp.toBytes();
+        uint16_t cs = TCPSegment::calcChecksum(newSrcIp, ip.dstIp, raw);
+        raw[16] = (cs >> 8) & 0xFF;
+        raw[17] = cs & 0xFF;
+        ip.srcIp = newSrcIp;
+        ip.payload = std::move(raw);
+        return true;
+    } catch (std::exception& e) {
+        std::cout << "[" << name << "] NAT/TCP source rewrite gagal: " << e.what() << "\n";
+        return false;
+    }
+}
+
+bool Router::rewriteTcpDestination(IPv4Packet& ip, uint16_t newDstPort, const std::string& newDstIp) const {
+    try {
+        auto tcp = TCPSegment::decode(ip.payload);
+        tcp.dstPort = newDstPort;
+        auto raw = tcp.toBytes();
+        uint16_t cs = TCPSegment::calcChecksum(ip.srcIp, newDstIp, raw);
+        raw[16] = (cs >> 8) & 0xFF;
+        raw[17] = cs & 0xFF;
+        ip.dstIp = newDstIp;
+        ip.payload = std::move(raw);
+        return true;
+    } catch (std::exception& e) {
+        std::cout << "[" << name << "] NAT/TCP destination rewrite gagal: " << e.what() << "\n";
+        return false;
+    }
+}
+
+bool Router::rewriteUdpSource(IPv4Packet& ip, uint16_t newSrcPort, const std::string& newSrcIp) const {
+    try {
+        auto udp = UDPSegment::decode(ip.payload);
+        udp.srcPort = newSrcPort;
+        auto raw = udp.toBytes();
+        uint16_t cs = UDPSegment::calcChecksum(newSrcIp, ip.dstIp, raw);
+        raw[6] = (cs >> 8) & 0xFF;
+        raw[7] = cs & 0xFF;
+        ip.srcIp = newSrcIp;
+        ip.payload = std::move(raw);
+        return true;
+    } catch (std::exception& e) {
+        std::cout << "[" << name << "] NAT/UDP source rewrite gagal: " << e.what() << "\n";
+        return false;
+    }
+}
+
+bool Router::rewriteUdpDestination(IPv4Packet& ip, uint16_t newDstPort, const std::string& newDstIp) const {
+    try {
+        auto udp = UDPSegment::decode(ip.payload);
+        udp.dstPort = newDstPort;
+        auto raw = udp.toBytes();
+        uint16_t cs = UDPSegment::calcChecksum(ip.srcIp, newDstIp, raw);
+        raw[6] = (cs >> 8) & 0xFF;
+        raw[7] = cs & 0xFF;
+        ip.dstIp = newDstIp;
+        ip.payload = std::move(raw);
+        return true;
+    } catch (std::exception& e) {
+        std::cout << "[" << name << "] NAT/UDP destination rewrite gagal: " << e.what() << "\n";
+        return false;
+    }
+}
+
+bool Router::rewriteIcmpIdentifier(IPv4Packet& ip, uint16_t newIdentifier) const {
+    try {
+        auto icmp = ICMPMessage::decode(ip.payload);
+        icmp.identifier = newIdentifier;
+        ip.payload = icmp.toBytes();
+        return true;
+    } catch (std::exception& e) {
+        std::cout << "[" << name << "] NAT/ICMP rewrite gagal: " << e.what() << "\n";
+        return false;
+    }
+}
+
+bool Router::applySourceNat(IPv4Packet& ip, int inPort, int outPort) {
+    if (!natConfig.enabled || !isNatInsidePort(inPort) || !isNatOutsidePort(outPort)) return true;
+    if (ip.fragmentOffset > 0) {
+        std::cout << "[" << name << "] NAT: non-initial fragment tidak dapat di-PAT — paket di-drop.\n";
+        return false;
+    }
+
+    std::string publicIp = natPublicIp();
+    if (publicIp.empty()) {
+        std::cout << "[" << name << "] NAT error: public IP tidak tersedia.\n";
+        return false;
+    }
+
+    uint16_t insidePort = 0;
+    uint16_t remotePort = 0;
+    uint16_t publicPort = 0;
+    if (ip.protocol == IPPROTO_TCP) {
+        try { auto tcp = TCPSegment::decode(ip.payload); insidePort = tcp.srcPort; remotePort = tcp.dstPort; }
+        catch (...) { std::cout << "[" << name << "] NAT/TCP parse error — paket di-drop.\n"; return false; }
+    } else if (ip.protocol == IPPROTO_UDP) {
+        try { auto udp = UDPSegment::decode(ip.payload); insidePort = udp.srcPort; remotePort = udp.dstPort; }
+        catch (...) { std::cout << "[" << name << "] NAT/UDP parse error — paket di-drop.\n"; return false; }
+    } else if (ip.protocol == IPPROTO_ICMP) {
+        try { auto icmp = ICMPMessage::decode(ip.payload); insidePort = icmp.identifier; remotePort = 0; }
+        catch (...) { std::cout << "[" << name << "] NAT/ICMP parse error — paket di-drop.\n"; return false; }
+    } else {
+        return true;
+    }
+
+    for (const auto& m : natMappings) {
+        if (m.protocol == ip.protocol && m.insideIp == ip.srcIp && m.insidePort == insidePort &&
+            m.remoteIp == ip.dstIp && m.remotePort == remotePort) {
+            publicPort = m.publicPort;
+            break;
+        }
+    }
+    if (publicPort == 0) {
+        publicPort = allocateNatPort();
+        if (publicPort == 0) {
+            std::cout << "[" << name << "] NAT error: port PAT habis.\n";
+            return false;
+        }
+        natMappings.push_back({ip.protocol, ip.srcIp, insidePort, ip.dstIp, remotePort, publicPort});
+    }
+
+    std::string originalSrc = ip.srcIp;
+    bool ok = false;
+    if (ip.protocol == IPPROTO_TCP) ok = rewriteTcpSource(ip, publicPort, publicIp);
+    else if (ip.protocol == IPPROTO_UDP) ok = rewriteUdpSource(ip, publicPort, publicIp);
+    else { ip.srcIp = publicIp; ok = rewriteIcmpIdentifier(ip, publicPort); }
+    if (!ok) return false;
+
+    std::cout << "[" << name << "] NAT OUT "
+              << originalSrc << ":" << insidePort
+              << " -> " << publicIp << ":" << publicPort
+              << " tujuan " << ip.dstIp;
+    if (remotePort) std::cout << ":" << remotePort;
+    std::cout << "\n";
+    return true;
+}
+
+bool Router::applyDestinationNat(IPv4Packet& ip, int inPort) {
+    if (!natConfig.enabled || !isNatOutsidePort(inPort)) return true;
+    std::string publicIp = natPublicIp();
+    if (publicIp.empty() || ip.dstIp != publicIp) return true;
+    if (ip.fragmentOffset > 0) {
+        std::cout << "[" << name << "] NAT: non-initial inbound fragment tidak dapat di-PAT — paket di-drop.\n";
+        return false;
+    }
+
+    uint16_t publicPort = 0;
+    uint16_t remotePort = 0;
+    if (ip.protocol == IPPROTO_TCP) {
+        try { auto tcp = TCPSegment::decode(ip.payload); publicPort = tcp.dstPort; remotePort = tcp.srcPort; }
+        catch (...) { std::cout << "[" << name << "] NAT inbound TCP parse error — paket di-drop.\n"; return false; }
+    } else if (ip.protocol == IPPROTO_UDP) {
+        try { auto udp = UDPSegment::decode(ip.payload); publicPort = udp.dstPort; remotePort = udp.srcPort; }
+        catch (...) { std::cout << "[" << name << "] NAT inbound UDP parse error — paket di-drop.\n"; return false; }
+    } else if (ip.protocol == IPPROTO_ICMP) {
+        try { auto icmp = ICMPMessage::decode(ip.payload); publicPort = icmp.identifier; remotePort = 0; }
+        catch (...) { std::cout << "[" << name << "] NAT inbound ICMP parse error — paket di-drop.\n"; return false; }
+    } else {
+        return true;
+    }
+
+    const NatMapping* match = nullptr;
+    for (const auto& m : natMappings) {
+        if (m.protocol == ip.protocol && m.publicPort == publicPort &&
+            m.remoteIp == ip.srcIp && m.remotePort == remotePort) {
+            match = &m;
+            break;
+        }
+    }
+    if (!match) {
+        std::cout << "[" << name << "] NAT IN: mapping tidak ditemukan untuk "
+                  << publicIp << ":" << publicPort << " — paket di-drop.\n";
+        return false;
+    }
+
+    std::string originalDst = ip.dstIp;
+    bool ok = false;
+    if (ip.protocol == IPPROTO_TCP) ok = rewriteTcpDestination(ip, match->insidePort, match->insideIp);
+    else if (ip.protocol == IPPROTO_UDP) ok = rewriteUdpDestination(ip, match->insidePort, match->insideIp);
+    else { ip.dstIp = match->insideIp; ok = rewriteIcmpIdentifier(ip, match->insidePort); }
+    if (!ok) return false;
+
+    std::cout << "[" << name << "] NAT IN "
+              << originalDst << ":" << publicPort
+              << " -> " << match->insideIp << ":" << match->insidePort
+              << " dari " << ip.srcIp;
+    if (remotePort) std::cout << ":" << remotePort;
+    std::cout << "\n";
+    return true;
+}
+
 bool Router::aclAllows(const IPv4Packet& ip, uint16_t srcPort, uint16_t dstPort) const {
     for (const auto& rule : aclRules) {
         bool protoMatch = false;
@@ -424,6 +717,7 @@ void Router::processArp(Interface& inIface, const EthernetFrame&,
     }
 }
 
+
 std::vector<IPv4Packet> Router::fragmentForOutgoingLink(const IPv4Packet& ip, const Interface& outIface) const {
     if (!outIface.link || outIface.link->mtu <= 0 || ip.toBytes().size() <= static_cast<size_t>(outIface.link->mtu)) {
         return {ip};
@@ -611,12 +905,17 @@ void Router::routeIPv4(Interface& inIface, const EthernetFrame&,
         return;
     }
 
-    if (ownsIp(ip.dstIp)) {
-        if (ip.protocol == IPPROTO_ICMP) {
+    IPv4Packet work = ip;
+    if (!applyDestinationNat(work, inIface.portNumber)) {
+        return;
+    }
+
+    if (ownsIp(work.dstIp)) {
+        if (work.protocol == IPPROTO_ICMP) {
             try {
-                auto icmp = ICMPMessage::decode(ip.payload);
+                auto icmp = ICMPMessage::decode(work.payload);
                 if (icmp.isEchoRequest())
-                    sendIcmpEchoReply(ip, icmp, inIface, inVlan);
+                    sendIcmpEchoReply(work, icmp, inIface, inVlan);
             } catch (...) {}
         }
         return;
@@ -624,19 +923,19 @@ void Router::routeIPv4(Interface& inIface, const EthernetFrame&,
 
     uint16_t aclSrcPort = 0;
     uint16_t aclDstPort = 0;
-    bool nonInitialFragment = ip.fragmentOffset > 0;
-    if (ip.protocol == IPPROTO_TCP && !nonInitialFragment) {
+    bool nonInitialFragment = work.fragmentOffset > 0;
+    if (work.protocol == IPPROTO_TCP && !nonInitialFragment) {
         try {
-            auto tcp = TCPSegment::decode(ip.payload);
+            auto tcp = TCPSegment::decode(work.payload);
             aclSrcPort = tcp.srcPort;
             aclDstPort = tcp.dstPort;
         } catch (...) {
             std::cout << "[" << name << "] ACL/TCP parse error -- paket di-drop.\n";
             return;
         }
-    } else if (ip.protocol == IPPROTO_UDP && !nonInitialFragment) {
+    } else if (work.protocol == IPPROTO_UDP && !nonInitialFragment) {
         try {
-            auto udp = UDPSegment::decode(ip.payload);
+            auto udp = UDPSegment::decode(work.payload);
             aclSrcPort = udp.srcPort;
             aclDstPort = udp.dstPort;
         } catch (...) {
@@ -645,27 +944,31 @@ void Router::routeIPv4(Interface& inIface, const EthernetFrame&,
         }
     }
 
-    if (!aclAllows(ip, aclSrcPort, aclDstPort)) {
+    if (!aclAllows(work, aclSrcPort, aclDstPort)) {
         return;
     }
 
-    if (ip.ttl <= 1) {
-        sendIcmpTimeExceeded(ip, inIface, inVlan);
+    if (work.ttl <= 1) {
+        sendIcmpTimeExceeded(work, inIface, inVlan);
         return;
     }
 
-    IPv4Packet fwd = ip;
+    IPv4Packet fwd = work;
     fwd.ttl--;
 
     auto [found, route] = findRoute(fwd.dstIp);
     if (!found) {
-        sendIcmpUnreachable(ip, inIface, inVlan, ICMP_CODE_NET_UNREACH);
+        sendIcmpUnreachable(work, inIface, inVlan, ICMP_CODE_NET_UNREACH);
         return;
     }
 
     auto outIt = interfaces.find(route.interface);
     if (outIt == interfaces.end()) return;
     Interface& outIface = *outIt->second;
+
+    if (!applySourceNat(fwd, inIface.portNumber, outIface.portNumber)) {
+        return;
+    }
 
     std::string resolvedHop = route.nextHop.empty() ? fwd.dstIp : route.nextHop;
     const L3Interface* outL3 = findOutputL3(route, resolvedHop);
