@@ -21,6 +21,7 @@ public:
     ARPCache             arpCache;
     std::map<int, int>   vlanForPort;
     std::vector<L3Interface> l3Interfaces;
+
     enum class AclAction { PERMIT, DENY };
     enum class AclProtocol { ANY, ICMP, TCP, UDP };
 
@@ -35,6 +36,26 @@ public:
 
     std::vector<AclRule> aclRules;
 
+    struct NatConfig {
+        bool        enabled = false;
+        int         insidePort = -1;
+        int         outsidePort = -1;
+        std::string publicIp;
+        uint16_t    nextPatPort = 40000;
+    };
+
+    struct NatMapping {
+        uint8_t     protocol = 0;
+        std::string insideIp;
+        uint16_t    insidePort = 0;
+        std::string remoteIp;
+        uint16_t    remotePort = 0;
+        uint16_t    publicPort = 0;
+    };
+
+    NatConfig natConfig;
+    std::vector<NatMapping> natMappings;
+
     explicit Router(const std::string& name);
 
     void addL3Interface(int port, const std::string& ipAddress, int vlanId = -1);
@@ -43,12 +64,17 @@ public:
     void handleReceive(Interface& iface, const std::vector<uint8_t>& raw) override;
     void showRoutingTable() const;
     void showArpCache()     const;
+
     bool addAclRule(const std::string& action, const std::string& protocol,
                     const std::string& src, const std::string& dst,
                     const std::string& srcPort = "any",
                     const std::string& dstPort = "any");
     void clearAclRules();
     void showAclRules() const;
+
+    bool configureNat(int insidePort, int outsidePort, const std::string& publicIp = "");
+    void disableNat();
+    void showNat() const;
 
 private:
     struct PendingIPv4 {
@@ -99,6 +125,19 @@ private:
     void sendIcmpEchoReply   (const IPv4Packet& orig, const ICMPMessage& req,
                                Interface& inIface, int vlan);
     void sendIPv4(IPv4Packet ip, Interface& outIface, int outVlan);
+
+    std::string natPublicIp() const;
+    uint16_t allocateNatPort();
+    bool isNatInsidePort(int port) const;
+    bool isNatOutsidePort(int port) const;
+    bool applySourceNat(IPv4Packet& ip, int inPort, int outPort);
+    bool applyDestinationNat(IPv4Packet& ip, int inPort);
+    bool rewriteTcpSource(IPv4Packet& ip, uint16_t newSrcPort, const std::string& newSrcIp) const;
+    bool rewriteTcpDestination(IPv4Packet& ip, uint16_t newDstPort, const std::string& newDstIp) const;
+    bool rewriteUdpSource(IPv4Packet& ip, uint16_t newSrcPort, const std::string& newSrcIp) const;
+    bool rewriteUdpDestination(IPv4Packet& ip, uint16_t newDstPort, const std::string& newDstIp) const;
+    bool rewriteIcmpIdentifier(IPv4Packet& ip, uint16_t newIdentifier) const;
+
     static std::string aclActionName(AclAction action);
     static std::string aclProtocolName(AclProtocol protocol);
     static bool parseAclProtocol(const std::string& text, AclProtocol& out);
