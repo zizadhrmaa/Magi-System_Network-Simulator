@@ -217,7 +217,8 @@ bool Router::enableRip(int intervalCommands) {
     if (intervalCommands <= 0) intervalCommands = 3;
     ripConfig.enabled = true;
     ripConfig.intervalCommands = intervalCommands;
-    std::cout << "[" << name << "] RIPv2 aktif (UDP broadcast 224.0.0.9, interval "
+    std::cout << "[" << name << "] RIPv2 aktif (MagiSocket UDP/520; "
+              << "RIPv2 UDP broadcast 224.0.0.9:520 dimodelkan sebagai datagram UDP antar-router, interval "
               << ripConfig.intervalCommands << " interaksi CLI).\n";
     return true;
 }
@@ -234,7 +235,7 @@ void Router::showRip() const {
         std::cout << "  disabled\n";
     } else {
         std::cout << "  enabled: yes\n";
-        std::cout << "  transport: UDP broadcast 224.0.0.9:520 (simulated)\n";
+        std::cout << "  transport: MagiSocket UDP/520; broadcast 224.0.0.9:520 dimodelkan ke neighbor router\n";
         std::cout << "  interval: " << ripConfig.intervalCommands << " CLI interaction(s)\n";
         int count = 0;
         for (const auto& r : routingTable) if (r.ripDynamic) count++;
@@ -271,6 +272,74 @@ void Router::addRipRoute(const std::string& destination, const std::string& next
 
 std::vector<Router::L3Interface> Router::getL3Interfaces() const {
     return configuredL3Interfaces();
+}
+
+void Router::sendUdpDatagram(const std::string& srcIp, uint16_t srcPort,
+                             const std::string& dstIp, uint16_t dstPort,
+                             const std::vector<uint8_t>& payload) {
+    if (srcPort == 0 || dstPort == 0) {
+        throw std::runtime_error("port UDP tidak valid");
+    }
+
+    auto [found, route] = findRoute(dstIp);
+    if (!found) {
+        std::cout << "[" << name << "] UDP/MagiSocket: tidak ada route ke "
+                  << dstIp << " -- datagram di-drop.\n";
+        return;
+    }
+
+    auto outIt = interfaces.find(route.interface);
+    if (outIt == interfaces.end() || !outIt->second || !outIt->second->isConnected()) {
+        std::cout << "[" << name << "] UDP/MagiSocket: Port" << route.interface
+                  << " tidak aktif -- datagram di-drop.\n";
+        return;
+    }
+
+    std::string resolvedHop = route.nextHop.empty() ? dstIp : route.nextHop;
+    const L3Interface* outL3 = findOutputL3(route, resolvedHop);
+    int outVlan = outputVlanFor(route, outL3);
+
+    std::string actualSrcIp = srcIp;
+    if (actualSrcIp.empty() || actualSrcIp == "0.0.0.0") {
+        if (outL3 && !outL3->ipAddress.empty()) actualSrcIp = ipFromCidr(outL3->ipAddress);
+    }
+    if (actualSrcIp.empty() || actualSrcIp == "0.0.0.0") {
+        for (const auto& l3 : configuredL3Interfaces()) {
+            if (!l3.ipAddress.empty()) { actualSrcIp = ipFromCidr(l3.ipAddress); break; }
+        }
+    }
+    if (actualSrcIp.empty() || actualSrcIp == "0.0.0.0") {
+        std::cout << "[" << name << "] UDP/MagiSocket: source IP router belum tersedia.\n";
+        return;
+    }
+
+    UDPSegment udp(srcPort, dstPort, payload);
+    auto raw = udp.toBytes();
+    uint16_t checksum = UDPSegment::calcChecksum(actualSrcIp, dstIp, raw);
+    raw[6] = (checksum >> 8) & 0xFF;
+    raw[7] = checksum & 0xFF;
+
+    IPv4Packet packet(actualSrcIp, dstIp, IPPROTO_UDP, raw);
+    std::cout << "[" << name << "] MagiSocket UDP/" << srcPort
+              << " -> " << dstIp << ":" << dstPort
+              << " (" << payload.size() << " bytes) via Port" << route.interface << "\n";
+    forwardIPv4(packet, *outIt->second, resolvedHop, outVlan);
+}
+
+void Router::processLocalUDP(const std::string& srcIp, const UDPSegment& seg) {
+    auto it = udpSockets.find(seg.dstPort);
+    if (it == udpSockets.end()) {
+        std::cout << "[" << name << "] UDP: port " << seg.dstPort
+                  << " tidak ada - datagram diabaikan.\n";
+        return;
+    }
+
+    it->second.push_back({srcIp, seg.srcPort, seg.payload});
+    std::cout << "[" << name << "] UDP: menerima " << seg.payload.size()
+              << " bytes dari " << srcIp << ":" << seg.srcPort
+              << " di port " << seg.dstPort;
+    if (seg.dstPort == 520) std::cout << " (RIPv2/MagiSocket)";
+    std::cout << "\n";
 }
 
 std::string Router::natPublicIp() const {
@@ -977,6 +1046,13 @@ void Router::routeIPv4(Interface& inIface, const EthernetFrame&,
                 if (icmp.isEchoRequest())
                     sendIcmpEchoReply(work, icmp, inIface, inVlan);
             } catch (...) {}
+        } else if (work.protocol == IPPROTO_UDP) {
+            try {
+                auto udp = UDPSegment::decode(work.payload, work.srcIp, work.dstIp);
+                processLocalUDP(work.srcIp, udp);
+            } catch (std::exception& e) {
+                std::cout << "[" << name << "] UDP error: " << e.what() << "\n";
+            }
         }
         return;
     }

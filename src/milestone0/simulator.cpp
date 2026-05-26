@@ -3,6 +3,7 @@
 #include "milestone1/host.hpp"
 #include "milestone1/switch.hpp"
 #include "milestone1/router.hpp"
+#include "milestone4/magi_socket.hpp"
 #include "json_minimal.hpp"
 
 #include <iostream>
@@ -664,6 +665,52 @@ struct RipNeighbor {
     int localVlan = -1;
     std::string nextHopIp;
 };
+
+struct RipLearnedRoute {
+    int metric = 16;
+    std::string nextHopRouter;
+};
+
+std::vector<uint8_t> encodeRipAdvertisement(
+    const std::string& routerName,
+    const std::map<std::string, RipLearnedRoute>& table) {
+
+    std::ostringstream out;
+    out << "RIP2\n" << routerName << "\n";
+    for (const auto& [network, route] : table) {
+        int metric = std::max(0, std::min(16, route.metric));
+        out << network << " " << metric << "\n";
+    }
+    const std::string text = out.str();
+    return std::vector<uint8_t>(text.begin(), text.end());
+}
+
+bool decodeRipAdvertisement(const std::vector<uint8_t>& payload,
+                            std::string& routerName,
+                            std::vector<std::pair<std::string, int>>& entries) {
+    std::string text(payload.begin(), payload.end());
+    std::istringstream in(text);
+    std::string magic;
+    if (!std::getline(in, magic) || magic != "RIP2") return false;
+    if (!std::getline(in, routerName) || routerName.empty()) return false;
+
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        std::istringstream row(line);
+        std::string network;
+        int metric = 16;
+        if (!(row >> network >> metric)) continue;
+        try {
+            (void)prefixFromCidr(network);
+            (void)ipFromCidr(network);
+        } catch (...) {
+            continue;
+        }
+        entries.push_back({network, std::max(0, std::min(16, metric))});
+    }
+    return true;
+}
 }
 
 bool Simulator::hasRipEnabled() const {
@@ -753,45 +800,118 @@ void Simulator::runRipRound(bool verbose) {
     for (auto& [name, router] : routers) {
         (void)name;
         router->clearRipRoutes();
+        router->udpSockets[520];
+        router->udpSockets[520].clear();
     }
 
-    int updates = 0;
-    for (const auto& [srcName, srcRouter] : routers) {
-        std::queue<std::string> q;
-        std::map<std::string, int> dist;
-        std::map<std::string, RipNeighbor> firstHop;
-        q.push(srcName);
-        dist[srcName] = 0;
+    std::map<std::string, std::map<std::string, RipLearnedRoute>> tables;
+    for (const auto& [name, networks] : directNetworks) {
+        for (const auto& network : networks) {
+            tables[name][network] = {0, ""};
+        }
+    }
 
-        while (!q.empty()) {
-            std::string cur = q.front();
-            q.pop();
-            for (const auto& neighbor : graph[cur]) {
-                if (dist.count(neighbor.name)) continue;
-                dist[neighbor.name] = dist[cur] + 1;
-                firstHop[neighbor.name] = (cur == srcName) ? neighbor : firstHop[cur];
-                q.push(neighbor.name);
+    std::map<std::string, std::unique_ptr<MagiSocket>> sockets;
+    for (auto& [name, router] : routers) {
+        auto sock = std::make_unique<MagiSocket>(*router, AF_INET, SOCK_DGRAM);
+        sock->bind("0.0.0.0", 520);
+        sockets[name] = std::move(sock);
+    }
+
+    int datagramsSent = 0;
+    int datagramsReceived = 0;
+    int changedCount = 0;
+    const int maxRounds = std::max<int>(1, static_cast<int>(routers.size()) - 1);
+
+    for (int round = 0; round < maxRounds; ++round) {
+        for (auto& [name, router] : routers) {
+            auto sit = sockets.find(name);
+            if (sit == sockets.end()) continue;
+            auto payload = encodeRipAdvertisement(name, tables[name]);
+            for (const auto& neighbor : graph[name]) {
+                try {
+                    sit->second->connect(neighbor.nextHopIp, 520);
+                    sit->second->send(payload);
+                    datagramsSent++;
+                } catch (std::exception& e) {
+                    std::cout << "[" << name << "] RIP UDP send gagal ke "
+                              << neighbor.name << " (" << neighbor.nextHopIp
+                              << "): " << e.what() << "\n";
+                }
             }
         }
 
-        for (const auto& [dstRouterName, networks] : directNetworks) {
-            if (dstRouterName == srcName) continue;
-            if (!dist.count(dstRouterName)) continue;
-            int metric = std::min(16, dist[dstRouterName]);
-            if (metric >= 16) continue;
-            auto hop = firstHop[dstRouterName];
-            for (const auto& network : networks) {
-                if (directNetworks[srcName].count(network)) continue;
-                srcRouter->addRipRoute(network, hop.nextHopIp, hop.localPort, hop.localVlan, metric);
-                updates++;
+        bool changedThisRound = false;
+        for (auto& [name, router] : routers) {
+            auto sit = sockets.find(name);
+            if (sit == sockets.end()) continue;
+            while (true) {
+                const auto& raw = sit->second->recv(4096);
+                if (raw.empty()) break;
+                datagramsReceived++;
+
+                std::string fromRouter;
+                std::vector<std::pair<std::string, int>> entries;
+                if (!decodeRipAdvertisement(raw, fromRouter, entries)) continue;
+
+                auto neighborIt = std::find_if(graph[name].begin(), graph[name].end(),
+                    [&](const RipNeighbor& n) { return n.name == fromRouter; });
+                if (neighborIt == graph[name].end()) continue;
+
+                for (const auto& [network, advertisedMetric] : entries) {
+                    if (directNetworks[name].count(network)) continue;
+                    int candidateMetric = std::min(16, advertisedMetric + 1);
+                    if (candidateMetric >= 16) continue;
+
+                    auto cur = tables[name].find(network);
+                    if (cur == tables[name].end()
+                        || candidateMetric < cur->second.metric
+                        || cur->second.nextHopRouter == fromRouter) {
+                        if (cur == tables[name].end()
+                            || cur->second.metric != candidateMetric
+                            || cur->second.nextHopRouter != fromRouter) {
+                            changedThisRound = true;
+                            changedCount++;
+                        }
+                        tables[name][network] = {candidateMetric, fromRouter};
+                    }
+                }
             }
         }
+
+        if (!changedThisRound) break;
+    }
+
+    int installed = 0;
+    for (auto& [name, router] : routers) {
+        for (const auto& [network, learned] : tables[name]) {
+            if (learned.metric <= 0 || learned.metric >= 16) continue;
+            if (directNetworks[name].count(network)) continue;
+
+            auto neighborIt = std::find_if(graph[name].begin(), graph[name].end(),
+                [&](const RipNeighbor& n) { return n.name == learned.nextHopRouter; });
+            if (neighborIt == graph[name].end()) continue;
+
+            router->addRipRoute(network, neighborIt->nextHopIp,
+                                neighborIt->localPort, neighborIt->localVlan,
+                                learned.metric);
+            installed++;
+        }
+    }
+
+    for (auto& [name, sock] : sockets) {
+        (void)name;
+        sock->close();
     }
 
     if (verbose) {
-        std::cout << "[RIPv2] UDP broadcast 224.0.0.9:520 — "
-                  << routers.size() << " router aktif, " << updates
-                  << " route dinamis dihitung ulang.\n";
+        std::cout << "[RIPv2] UDP broadcast 224.0.0.9:520 via MagiSocket UDP/520 — "
+                  << routers.size() << " router aktif, "
+                  << datagramsSent << " advertisement sent, "
+                  << datagramsReceived << " received, "
+                  << installed << " route dinamis terpasang";
+        if (changedCount > 0) std::cout << " (" << changedCount << " update table)";
+        std::cout << ".\n";
     }
 }
 

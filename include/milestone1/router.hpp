@@ -4,11 +4,13 @@
 #include "milestone1/ethernet.hpp"
 #include "milestone2/ipv4.hpp"
 #include "milestone2/icmp.hpp"
+#include "milestone3/udp.hpp"
 #include <map>
 #include <string>
 #include <utility>
 #include <vector>
 #include <cstdint>
+#include <deque>
 
 class Router : public Node {
 public:
@@ -63,6 +65,13 @@ public:
 
     RipConfig ripConfig;
 
+    struct UdpDatagram {
+        std::string srcIp;
+        uint16_t    srcPort = 0;
+        std::vector<uint8_t> payload;
+    };
+    std::map<uint16_t, std::deque<UdpDatagram>> udpSockets;
+
     explicit Router(const std::string& name);
 
     void addL3Interface(int port, const std::string& ipAddress, int vlanId = -1);
@@ -90,6 +99,11 @@ public:
     void addRipRoute(const std::string& destination, const std::string& nextHop,
                      int outPort, int vlanId, int metric);
     std::vector<L3Interface> getL3Interfaces() const;
+
+    void sendUdpDatagram(const std::string& srcIp, uint16_t srcPort,
+                         const std::string& dstIp, uint16_t dstPort,
+                         const std::vector<uint8_t>& payload);
+    void processLocalUDP(const std::string& srcIp, const UDPSegment& seg);
 
 private:
     struct PendingIPv4 {

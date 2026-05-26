@@ -52,6 +52,8 @@ printf '%s\n' \
 
 grep -q 'RIPv2 aktif' "$OUT"
 grep -q 'UDP broadcast 224.0.0.9:520' "$OUT"
+grep -q 'MagiSocket UDP/520' "$OUT"
+grep -q 'RIPv2/MagiSocket' "$OUT"
 grep -q '10.0.3.0/24' "$OUT"
 grep -q 'rip' "$OUT"
 grep -q 'Reply from 10.0.3.20' "$OUT"

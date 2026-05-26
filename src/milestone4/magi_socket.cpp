@@ -1,5 +1,6 @@
 #include "milestone4/magi_socket.hpp"
 #include "milestone1/host.hpp"
+#include "milestone1/router.hpp"
 #include "milestone2/ipv4.hpp"
 #include "milestone3/tcp.hpp"
 #include "milestone3/udp.hpp"
@@ -24,13 +25,21 @@ void sendUdpSegment(Host& host, const std::string& srcIp, uint16_t srcPort,
 }
 
 MagiSocket::MagiSocket(Host& host_node, SocketFamily family, SocketType type)
-    : host_(&host_node), family_(family), type_(type) {
+    : host_(&host_node), router_(nullptr), family_(family), type_(type) {
     ensureInet();
+}
+
+MagiSocket::MagiSocket(Router& router_node, SocketFamily family, SocketType type)
+    : host_(nullptr), router_(&router_node), family_(family), type_(type) {
+    ensureInet();
+    if (type_ != SOCK_DGRAM) {
+        throw std::runtime_error("router MagiSocket hanya mendukung SOCK_DGRAM");
+    }
 }
 
 void MagiSocket::ensureOpen() const {
     if (closed_) throw std::runtime_error("socket sudah ditutup");
-    if (!host_) throw std::runtime_error("socket tidak memiliki host");
+    if (!host_ && !router_) throw std::runtime_error("socket tidak memiliki node");
 }
 
 void MagiSocket::ensureInet() const {
@@ -40,9 +49,18 @@ void MagiSocket::ensureInet() const {
 }
 
 std::string MagiSocket::defaultLocalIp() const {
-    if (!host_ || host_->ipAddress.empty())
-        throw std::runtime_error("IP host belum dikonfigurasi");
-    return ipFromCidr(host_->ipAddress);
+    if (host_) {
+        if (host_->ipAddress.empty())
+            throw std::runtime_error("IP host belum dikonfigurasi");
+        return ipFromCidr(host_->ipAddress);
+    }
+    if (router_) {
+        for (const auto& l3 : router_->getL3Interfaces()) {
+            if (!l3.ipAddress.empty()) return ipFromCidr(l3.ipAddress);
+        }
+        throw std::runtime_error("IP router belum dikonfigurasi");
+    }
+    throw std::runtime_error("socket tidak memiliki node");
 }
 
 uint16_t MagiSocket::allocateEphemeralPort() const {
@@ -50,7 +68,11 @@ uint16_t MagiSocket::allocateEphemeralPort() const {
         uint16_t port = nextEphemeralPort_++;
         if (nextEphemeralPort_ == 0) nextEphemeralPort_ = 49152;
         if (port < 49152) continue;
-        if (!host_->isTCPLocalPortUsed(port) && !host_->udpSockets.count(port)) return port;
+        if (host_) {
+            if (!host_->isTCPLocalPortUsed(port) && !host_->udpSockets.count(port)) return port;
+        } else if (router_) {
+            if (!router_->udpSockets.count(port)) return port;
+        }
     }
     throw std::runtime_error("tidak ada ephemeral port yang tersedia");
 }
@@ -68,14 +90,20 @@ void MagiSocket::bind(std::string ip, uint16_t port) {
     }
 
     ipToBytes(ip);
-    if (type_ == SOCK_STREAM && host_->isTCPLocalPortUsed(port))
-        throw std::runtime_error("port TCP sudah digunakan");
+    if (type_ == SOCK_STREAM) {
+        if (!host_) throw std::runtime_error("TCP MagiSocket hanya didukung pada Host");
+        if (host_->isTCPLocalPortUsed(port))
+            throw std::runtime_error("port TCP sudah digunakan");
+    }
 
     localIp_ = ip;
     localPort_ = port;
     bound_ = true;
 
-    if (type_ == SOCK_DGRAM) host_->udpSockets[localPort_];
+    if (type_ == SOCK_DGRAM) {
+        if (host_) host_->udpSockets[localPort_];
+        else if (router_) router_->udpSockets[localPort_];
+    }
 }
 
 void MagiSocket::listen(uint8_t backlog) {
@@ -88,6 +116,8 @@ void MagiSocket::listen(uint8_t backlog) {
     if (!bound_) {
         bind(defaultLocalIp(), 0);
     }
+
+    if (!host_) throw std::runtime_error("listen hanya didukung pada Host");
 
     if (host_->tcpListeners.count(localPort_)) {
         throw std::runtime_error("port TCP sudah digunakan sebagai listener");
@@ -162,9 +192,15 @@ void MagiSocket::send(const std::vector<uint8_t>& data_bytes) {
     if (!connected_) throw std::runtime_error("socket belum connect/accept");
 
     if (type_ == SOCK_DGRAM) {
-        sendUdpSegment(*host_, localIp_, localPort_, remoteIp_, remotePort_, data_bytes);
+        if (host_) {
+            sendUdpSegment(*host_, localIp_, localPort_, remoteIp_, remotePort_, data_bytes);
+        } else if (router_) {
+            router_->sendUdpDatagram(localIp_, localPort_, remoteIp_, remotePort_, data_bytes);
+        }
         return;
     }
+
+    if (!host_) throw std::runtime_error("TCP MagiSocket hanya didukung pada Host");
 
     Host::TCPConnectionKey key{localIp_, localPort_, remoteIp_, remotePort_};
 
@@ -181,8 +217,22 @@ const std::vector<uint8_t>& MagiSocket::recv(uint16_t buffer_size) {
     recvBuffer_.clear();
 
     if (type_ == SOCK_DGRAM) {
-        auto it = host_->udpSockets.find(localPort_);
-        if (it == host_->udpSockets.end() || it->second.empty()) return recvBuffer_;
+        if (host_) {
+            auto it = host_->udpSockets.find(localPort_);
+            if (it == host_->udpSockets.end() || it->second.empty()) return recvBuffer_;
+
+            auto datagram = it->second.front();
+            it->second.pop_front();
+            const size_t n = std::min<size_t>(buffer_size, datagram.payload.size());
+            recvBuffer_.assign(datagram.payload.begin(), datagram.payload.begin() + n);
+            remoteIp_ = datagram.srcIp;
+            remotePort_ = datagram.srcPort;
+            connected_ = true;
+            return recvBuffer_;
+        }
+
+        auto it = router_->udpSockets.find(localPort_);
+        if (it == router_->udpSockets.end() || it->second.empty()) return recvBuffer_;
 
         auto datagram = it->second.front();
         it->second.pop_front();
@@ -193,6 +243,8 @@ const std::vector<uint8_t>& MagiSocket::recv(uint16_t buffer_size) {
         connected_ = true;
         return recvBuffer_;
     }
+
+    if (!host_) throw std::runtime_error("TCP MagiSocket hanya didukung pada Host");
 
     Host::TCPConnectionKey key{localIp_, localPort_, remoteIp_, remotePort_};
 
@@ -215,7 +267,7 @@ const std::vector<uint8_t>& MagiSocket::recv(uint16_t buffer_size) {
 void MagiSocket::close() {
     if (closed_) return;
 
-    if (host_ && bound_) {
+    if ((host_ || router_) && bound_) {
         if (type_ == SOCK_STREAM) {
             if (connected_ && !remoteIp_.empty() && remotePort_ != 0) {
                 host_->tcpCloseConnection({localIp_, localPort_, remoteIp_, remotePort_});
@@ -223,7 +275,8 @@ void MagiSocket::close() {
                 host_->tcpClose(localPort_);
             }
         } else {
-            host_->udpSockets.erase(localPort_);
+            if (host_) host_->udpSockets.erase(localPort_);
+            else if (router_) router_->udpSockets.erase(localPort_);
         }
     }
 

@@ -5,6 +5,7 @@
 #include <vector>
 
 class Host;
+class Router;
 
 enum SocketType {
     SOCK_STREAM = 1,
@@ -19,6 +20,7 @@ class MagiSocket
 {
 private:
     Host* host_ = nullptr;
+    Router* router_ = nullptr;
     SocketFamily family_ = AF_INET;
     SocketType type_ = SOCK_STREAM;
 
@@ -44,6 +46,7 @@ private:
 
 public:
     MagiSocket(Host& host_node, SocketFamily family, SocketType type);
+    MagiSocket(Router& router_node, SocketFamily family, SocketType type);
     void bind(std::string ip, uint16_t port);
     void listen(uint8_t backlog);
     std::tuple<MagiSocket, std::string, uint16_t> accept();
