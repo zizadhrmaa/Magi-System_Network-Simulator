@@ -15,6 +15,7 @@
 #include <queue>
 #include <set>
 #include <cstdint>
+#include <cmath>
 
 Simulator& Simulator::getInstance() {
     static Simulator instance;
@@ -441,6 +442,16 @@ bool Simulator::save(const std::string& filename) const {
 }
 
 bool Simulator::visualize(const std::string& filename) const {
+    auto lowerExt = [](const std::string& path) {
+        auto dot = path.find_last_of('.');
+        if (dot == std::string::npos) return std::string{};
+        std::string ext = path.substr(dot + 1);
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        return ext;
+    };
+
     auto escapeDot = [](const std::string& value) {
         std::string out;
         for (char ch : value) {
@@ -450,6 +461,146 @@ bool Simulator::visualize(const std::string& filename) const {
         }
         return out;
     };
+
+    auto escapeXml = [](const std::string& value) {
+        std::string out;
+        for (char ch : value) {
+            switch (ch) {
+                case '&': out += "&amp;"; break;
+                case '<': out += "&lt;"; break;
+                case '>': out += "&gt;"; break;
+                case '"': out += "&quot;"; break;
+                case '\'': out += "&apos;"; break;
+                default: out.push_back(ch); break;
+            }
+        }
+        return out;
+    };
+
+    auto nodeLabel = [](const std::shared_ptr<Node>& node) {
+        std::string label = node->typeName() + "\n" + node->name;
+        if (!node->ipAddress.empty()) label += "\n" + node->ipAddress;
+        if (node->type == NodeType::ROUTER) {
+            auto router = std::dynamic_pointer_cast<Router>(node);
+            if (router) {
+                for (const auto& l3 : router->l3Interfaces) {
+                    label += "\nP" + std::to_string(l3.port);
+                    if (l3.vlanId >= 0) label += "." + std::to_string(l3.vlanId);
+                    label += " " + l3.ipAddress;
+                }
+                if (!router->aclRules.empty())
+                    label += "\nACL: " + std::to_string(router->aclRules.size()) + " rule(s)";
+                if (router->natConfig.enabled)
+                    label += "\nNAT: P" + std::to_string(router->natConfig.insidePort)
+                           + " -> P" + std::to_string(router->natConfig.outsidePort);
+                if (router->ripConfig.enabled)
+                    label += "\nRIPv2: on (" + std::to_string(router->ripConfig.intervalCommands) + ")";
+            }
+        }
+        return label;
+    };
+
+    const std::string ext = lowerExt(filename);
+
+    if (ext == "svg") {
+        std::ofstream f(filename);
+        if (!f) {
+            std::cout << "Error: Tidak dapat menulis visualisasi ke '" << filename << "'\n";
+            return false;
+        }
+
+        const double width = 1000.0;
+        const double height = 700.0;
+        const double cx = width / 2.0;
+        const double cy = height / 2.0 + 20.0;
+        const double radius = std::max(120.0, std::min(width, height) * 0.33);
+        const double pi = 3.14159265358979323846;
+
+        std::map<std::string, std::pair<double, double>> pos;
+        const std::size_t n = nodes.size();
+        std::size_t idx = 0;
+        for (const auto& [name, node] : nodes) {
+            double angle = n <= 1 ? -pi / 2.0 : (-pi / 2.0 + 2.0 * pi * double(idx) / double(n));
+            pos[name] = {cx + radius * std::cos(angle), cy + radius * std::sin(angle)};
+            ++idx;
+        }
+
+        f << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+        f << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" << width
+          << "\" height=\"" << height << "\" viewBox=\"0 0 " << width << " " << height << "\">\n";
+        f << "  <rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n";
+        f << "  <text x=\"" << cx << "\" y=\"36\" text-anchor=\"middle\" "
+          << "font-family=\"Arial, sans-serif\" font-size=\"24\" font-weight=\"700\">Magi System Topology</text>\n";
+        f << "  <g font-family=\"Arial, sans-serif\">\n";
+
+        for (const auto& lk : links) {
+            if (!lk->isActive()) continue;
+            Interface* a = lk->interfaceA;
+            Interface* b = lk->interfaceB;
+            auto an = a && a->getNode() ? a->getNode()->name : "?";
+            auto bn = b && b->getNode() ? b->getNode()->name : "?";
+            auto pa = pos.count(an) ? pos[an] : std::make_pair(cx, cy);
+            auto pb = pos.count(bn) ? pos[bn] : std::make_pair(cx, cy);
+            const double mx = (pa.first + pb.first) / 2.0;
+            const double my = (pa.second + pb.second) / 2.0;
+
+            f << "    <line x1=\"" << pa.first << "\" y1=\"" << pa.second
+              << "\" x2=\"" << pb.first << "\" y2=\"" << pb.second
+              << "\" stroke=\"#475569\" stroke-width=\"2\"/>\n";
+            f << "    <text x=\"" << mx << "\" y=\"" << my - 6
+              << "\" text-anchor=\"middle\" font-size=\"12\" fill=\"#334155\">P"
+              << (a ? a->portNumber : 0) << " &lt;-&gt; P" << (b ? b->portNumber : 0)
+              << "</text>\n";
+            f << "    <text x=\"" << mx << "\" y=\"" << my + 10
+              << "\" text-anchor=\"middle\" font-size=\"12\" fill=\"#334155\">"
+              << lk->delayMs << "ms | MTU " << lk->mtu << "</text>\n";
+        }
+
+        for (const auto& [name, node] : nodes) {
+            auto [x, y] = pos[name];
+            std::string fill = "#ffffff";
+            if (node->type == NodeType::HOST) fill = "#dbeafe";
+            else if (node->type == NodeType::SWITCH) fill = "#fef9c3";
+            else if (node->type == NodeType::ROUTER) fill = "#dcfce7";
+
+            if (node->type == NodeType::HOST) {
+                f << "    <ellipse cx=\"" << x << "\" cy=\"" << y
+                  << "\" rx=\"82\" ry=\"46\" fill=\"" << fill
+                  << "\" stroke=\"#0f172a\" stroke-width=\"2\"/>\n";
+            } else if (node->type == NodeType::ROUTER) {
+                f << "    <polygon points=\"" << x << "," << y - 62 << " "
+                  << x + 92 << "," << y << " " << x << "," << y + 62 << " "
+                  << x - 92 << "," << y << "\" fill=\"" << fill
+                  << "\" stroke=\"#0f172a\" stroke-width=\"2\"/>\n";
+            } else {
+                f << "    <rect x=\"" << x - 82 << "\" y=\"" << y - 48
+                  << "\" width=\"164\" height=\"96\" rx=\"14\" fill=\"" << fill
+                  << "\" stroke=\"#0f172a\" stroke-width=\"2\"/>\n";
+            }
+
+            std::vector<std::string> lines;
+            std::istringstream labelStream(nodeLabel(node));
+            std::string line;
+            while (std::getline(labelStream, line)) lines.push_back(line);
+            const double startY = y - (double(lines.size() - 1) * 8.0);
+            for (std::size_t i = 0; i < lines.size(); ++i) {
+                f << "    <text x=\"" << x << "\" y=\"" << startY + double(i) * 16.0
+                  << "\" text-anchor=\"middle\" dominant-baseline=\"middle\" font-size=\"12\" fill=\"#0f172a\">"
+                  << escapeXml(lines[i]) << "</text>\n";
+            }
+        }
+
+        f << "  </g>\n";
+        f << "</svg>\n";
+        std::cout << "[Simulator] Visualisasi topologi diekspor ke '" << filename << "' (format SVG).\n";
+        return true;
+    }
+
+    if (!ext.empty() && ext != "dot") {
+        std::cout << "Error: Format visualisasi .'" << ext
+                  << "' belum didukung. Gunakan .svg untuk gambar langsung atau .dot untuk Graphviz.\n";
+        return false;
+    }
 
     std::ofstream f(filename);
     if (!f) {
@@ -469,29 +620,9 @@ bool Simulator::visualize(const std::string& filename) const {
         else if (node->type == NodeType::SWITCH) { shape = "box"; fill = "lightyellow"; }
         else if (node->type == NodeType::ROUTER) { shape = "diamond"; fill = "lightgreen"; }
 
-        std::string label = node->typeName() + "\n" + name;
-        if (!node->ipAddress.empty()) label += "\n" + node->ipAddress;
-        if (node->type == NodeType::ROUTER) {
-            auto router = std::dynamic_pointer_cast<Router>(node);
-            if (router) {
-                for (const auto& l3 : router->l3Interfaces) {
-                    label += "\nP" + std::to_string(l3.port);
-                    if (l3.vlanId >= 0) label += "." + std::to_string(l3.vlanId);
-                    label += " " + l3.ipAddress;
-                }
-                if (!router->aclRules.empty())
-                    label += "\nACL: " + std::to_string(router->aclRules.size()) + " rule(s)";
-                if (router->natConfig.enabled)
-                    label += "\nNAT: P" + std::to_string(router->natConfig.insidePort)
-                           + " -> P" + std::to_string(router->natConfig.outsidePort);
-                if (router->ripConfig.enabled)
-                    label += "\nRIPv2: on (" + std::to_string(router->ripConfig.intervalCommands) + ")";
-            }
-        }
-
         f << "  \"" << escapeDot(name) << "\" [shape=" << shape
           << ", style=\"rounded,filled\", fillcolor=\"" << fill
-          << "\", label=\"" << escapeDot(label) << "\"];\n";
+          << "\", label=\"" << escapeDot(nodeLabel(node)) << "\"];\n";
     }
 
     f << "\n";
@@ -512,10 +643,9 @@ bool Simulator::visualize(const std::string& filename) const {
 
     f << "}\n";
     std::cout << "[Simulator] Visualisasi topologi diekspor ke '" << filename << "' (format DOT).\n";
-    std::cout << "[Simulator] Opsional render: dot -Tpng " << filename << " -o topology.png\n";
+    std::cout << "[Simulator] Untuk gambar langsung, jalankan: visualize topology.svg\n";
     return true;
 }
-
 namespace {
 std::string cidrNetwork(const std::string& cidr) {
     int prefix = prefixFromCidr(cidr);

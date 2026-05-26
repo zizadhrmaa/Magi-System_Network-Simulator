@@ -37,7 +37,7 @@ create <host|switch|router> <nama>
 link <dev1>[:<port>] <dev2>[:<port>] [delay_ms] [mtu]
 unlink <dev1>[:<port>] <dev2>[:<port>]
 topology
-visualize [file.dot]
+visualize [file.svg|file.dot]
 save [file.json]
 load [file.json]
 
@@ -68,7 +68,7 @@ load [file.json]
 <host>   dns_serve
 
 # Bonus M5
-visualize [file.dot]
+visualize [file.svg|file.dot]
 <router> acl
 <router> acl show
 <router> acl clear
@@ -125,7 +125,7 @@ Magi> H3 dhcp_discover
 Magi> H1 dhcp_leases
 
 # Bonus — Topology Visualizer + ACL Firewall
-Magi> visualize topology.dot
+Magi> visualize topology.svg
 Magi> R1 acl add deny icmp 192.168.1.10 10.0.0.5
 Magi> R1 acl
 Magi> H1 ping 10.0.0.5      # expected: Request timeout karena ACL deny
@@ -197,7 +197,7 @@ Magi> exit
 - [x] **Milestone 2** — IPv4 + checksum, ICMP echo/unreachable/time-exceeded, Longest Prefix Match, ping + traceroute antarjaringan
 - [x] **Milestone 3** — TCP state machine (3-way handshake, 4-way teardown, receive buffer), UDP, checksum pseudo-header
 - [x] **Milestone 4** — Socket API, DHCP, DNS, HTTP
-- [x] **Bonus: Topology Visualizer (+2)** — command `visualize [file.dot]` mengekspor topologi ke Graphviz DOT.
+- [x] **Bonus: Topology Visualizer (+2)** — command `visualize [file.svg|file.dot]` mengekspor topologi langsung ke SVG atau Graphviz DOT.
 - [x] **Bonus: ACL Firewall (+3)** — router dapat `permit/deny` paket berdasarkan protokol, IP/CIDR, dan port TCP/UDP.
 - [x] **Bonus: IP Fragmentation & Reassembly (+3)** — link memiliki MTU; paket IPv4 oversized difragmentasi dan dirakit ulang di host penerima.
 - [x] **Bonus: NAT/PAT (+4)** — router mentranslasi IP privat ke IP publik dengan port mapping untuk ICMP/TCP/UDP.
@@ -217,12 +217,15 @@ Magi> exit
 Command:
 
 ```text
-Magi> visualize topology.dot
+Magi> visualize topology.svg
 ```
 
-Output berupa file Graphviz DOT yang memetakan host, switch, router, port, delay link, interface L3 router, dan jumlah rule ACL. File DOT dapat dirender secara opsional dengan Graphviz:
+Output default yang direkomendasikan berupa file SVG yang dapat langsung dibuka di browser. Visualisasi memetakan host, switch, router, port, delay link, MTU, interface L3 router, dan jumlah rule ACL. Format DOT tetap didukung untuk pengguna Graphviz:
 
 ```bash
+Magi> visualize topology.svg
+Magi> visualize topology.dot
+# opsional jika memakai Graphviz:
 dot -Tpng topology.dot -o topology.png
 ```
 

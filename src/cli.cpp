@@ -423,7 +423,7 @@ Manajemen Topologi (Milestone 0):
   link   <dev1>[:<port>] <dev2>[:<port>] [delay_ms] [mtu]
   unlink <dev1>[:<port>] <dev2>[:<port>]
   topology
-  visualize [file.dot]
+  visualize [file.svg|file.dot]
   save   [file.json]
   load   [file.json]
 
@@ -464,7 +464,7 @@ Milestone 4 — Socket API & Application Layer:
   <host>   dhcp_leases
 
 Milestone 5 Bonus:
-  visualize [file.dot]
+  visualize [file.svg|file.dot]
   <router> acl / acl show / acl clear
   <router> acl add deny tcp any 10.0.0.5 any 80
   <router> acl add deny icmp 192.168.1.0/24 10.0.0.0/8
