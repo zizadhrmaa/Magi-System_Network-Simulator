@@ -180,6 +180,7 @@ Magi> exit
 │   ├── test_all_indicators.sh         # Test otomatis indikator M0-M4
 │   ├── test_milestone3_hardening.sh   # Test reassembly/checksum/ACK TCP-UDP
 │   ├── test_milestone4.sh             # Test integrasi DNS/HTTP/DHCP
+│   ├── test_inter_vlan.sh              # Test inter-VLAN routing
 │   ├── test_bonus_visualizer_acl.sh   # Test bonus visualizer + ACL firewall
 │   ├── test_bonus_fragmentation.sh    # Test bonus IP fragmentation + reassembly
 │   ├── test_bonus_nat.sh              # Test bonus NAT/PAT
@@ -201,7 +202,7 @@ Magi> exit
 - [x] **Bonus: ACL Firewall (+3)** — router dapat `permit/deny` paket berdasarkan protokol, IP/CIDR, dan port TCP/UDP.
 - [x] **Bonus: IP Fragmentation & Reassembly (+3)** — link memiliki MTU; paket IPv4 oversized difragmentasi dan dirakit ulang di host penerima.
 - [x] **Bonus: NAT/PAT (+4)** — router mentranslasi IP privat ke IP publik dengan port mapping untuk ICMP/TCP/UDP.
-- [x] **Bonus: Dynamic Routing RIPv2 (+5)** — router bertukar route otomatis via simulasi UDP broadcast dan memperbarui tabel routing dinamis.
+- [x] **Bonus: Dynamic Routing RIPv2 (+5)** — router bertukar advertisement route melalui MagiSocket UDP/520 dan memperbarui tabel routing dinamis.
 
 ## Milestone 4 Ringkas
 
@@ -285,6 +286,23 @@ Format:
 
 `inside_port` adalah port router yang mengarah ke jaringan privat, `outside_port` mengarah ke jaringan publik. Jika `public_ip` tidak diberikan, router memakai IP L3 pada outside port. NAT/PAT menyimpan mapping dinamis untuk ICMP identifier serta port TCP/UDP. Log menampilkan `NAT OUT` saat paket privat diterjemahkan ke IP publik, dan `NAT IN` saat balasan publik dikembalikan ke host privat. Konfigurasi NAT tersimpan ke JSON sebagai field `nat`; mapping dinamis tidak disimpan karena merupakan state runtime.
 
+### Dynamic Routing RIPv2 (+5)
+
+Command utama:
+
+```text
+Magi> R1 rip enable 3
+Magi> R2 rip enable 3
+Magi> R3 rip enable 3
+Magi> R1 rip step
+Magi> R1 route
+```
+
+Implementasi RIPv2 menggunakan `MagiSocket` UDP port 520 untuk mengirim advertisement route antar-router. Multicast `224.0.0.9` dimodelkan di dalam simulator sebagai pengiriman datagram UDP ke neighbor router yang terhubung pada topologi aktif. Update dapat dipicu secara manual melalui `rip step` atau otomatis setiap N interaksi CLI sesuai argumen `rip enable [interval_interaksi]`.
+
+Setelah terjadi perubahan topologi, misalnya link antar-router diputus menggunakan `unlink`, ronde RIP berikutnya akan memperbarui route dinamis bertipe `rip` sehingga routing table mencerminkan jalur yang masih valid.
+
+
 ## Pengujian
 
 ```bash
@@ -297,7 +315,7 @@ Perintah ini menjalankan test otomatis untuk:
 - **M2:** ping antarjaringan, traceroute, ICMP Destination Unreachable, route table.
 - **M3:** TCP 3-way handshake, teardown, out-of-order reassembly, TCP/UDP checksum invalid drop, ACK number validation.
 - **M4:** DNS via `MagiSocket` UDP, HTTP `200 OK`, HTTP `404 Not Found`, DHCP DORA via `MagiSocket` UDP.
-- **Bonus:** visualizer menghasilkan DOT, ACL firewall dapat melakukan deny/clear terhadap traffic ICMP, IP fragmentation/reassembly sukses pada MTU kecil, dan NAT/PAT menerjemahkan ICMP serta TCP dari jaringan privat ke publik.
+- **Bonus:** visualizer menghasilkan SVG/DOT, ACL firewall dapat melakukan deny/clear terhadap traffic ICMP, IP fragmentation/reassembly sukses pada MTU kecil, NAT/PAT menerjemahkan ICMP serta TCP dari jaringan privat ke publik, dan RIPv2 memperbarui route dinamis melalui MagiSocket UDP/520.
 
 Test bisa dijalankan satu per satu:
 
@@ -305,6 +323,7 @@ Test bisa dijalankan satu per satu:
 bash test/test_all_indicators.sh
 bash test/test_milestone3_hardening.sh
 bash test/test_milestone4.sh
+bash test/test_inter_vlan.sh
 bash test/test_bonus_visualizer_acl.sh
 bash test/test_bonus_fragmentation.sh
 bash test/test_bonus_nat.sh
@@ -312,12 +331,36 @@ bash test/test_bonus_nat.sh
 
 ## Pembagian Tugas
 
-| Nama | NIM |
+| Nama | NIM | Tanggung Jawab Utama |
+|---|---|---|
+| Aziza Dharma Putri | 13524017 | Milestone 0 fondasi simulator, integrasi awal CLI/topologi, Topology Visualizer, serta koordinasi integrasi dan final review |
+| Ahmad Zaky Robbani | 13524045 | Milestone 2 routing/ICMP bersama Aziza, Milestone 4 bagian DHCP dan DNS, serta bonus NAT/PAT |
+| Marcel Luther Sitorus | 13524063 | Milestone 1 switching/ARP/VLAN bersama Aziza, Milestone 4 bagian HTTP dan command CLI terkait, serta bonus Dynamic Routing RIPv2 |
+| Alya Nur Rahmah | 13524081 | Milestone 3 TCP/UDP bersama Aziza, Milestone 4 bagian MagiSocket dan TCP wrapper, serta bonus IP Fragmentation & Reassembly |
+
+### Rincian Pembagian Milestone
+
+| Milestone / Fitur | Penanggung Jawab |
 |---|---|
-| Aziza Dharma Putri | 13524017 |
-| Ahmad Zaky Robbani | 13524045 |
-| Marcel Luther Sitorus | 13524063 |
-| Alya Nur Rahmah | 13524081 |
+| Milestone 0 — Fondasi simulasi, Packet, Node, Interface, Link, CLI dasar, JSON load/save | Aziza Dharma Putri |
+| Milestone 1 — Ethernet II, ARP, Switch MAC table, VLAN-aware switching | Marcel Luther Sitorus dan Aziza Dharma Putri |
+| Milestone 2 — IPv4, ICMP, routing table, Longest Prefix Match, TTL, traceroute | Ahmad Zaky Robbani dan Aziza Dharma Putri |
+| Milestone 3 — TCP, UDP, checksum pseudo-header, TCP state machine, receive buffer, teardown | Alya Nur Rahmah dan Aziza Dharma Putri |
+| Milestone 4 — MagiSocket, TCP wrapper, socket abstraction | Alya Nur Rahmah |
+| Milestone 4 — DHCP dan DNS berbasis MagiSocket UDP | Ahmad Zaky Robbani |
+| Milestone 4 — HTTP server/client dan command CLI terkait | Marcel Luther Sitorus |
+| Integrasi akhir — pengujian lintas-layer, review command CLI, README, dan demo scenario | Seluruh anggota |
+
+### Rincian Pembagian Bonus
+
+| Bonus | Penanggung Jawab |
+|---|---|
+| Topology Visualizer | Aziza Dharma Putri |
+| IP Fragmentation & Reassembly | Alya Nur Rahmah dan Aziza Dharma Putri |
+| ACL Firewall | Marcel Luther Sitorus dan Aziza Dharma Putri |
+| NAT/PAT | Ahmad Zaky Robbani |
+| Dynamic Routing RIPv2 | Marcel Luther Sitorus |
+
 
 ## Bahasa
 
