@@ -5,7 +5,7 @@
 
 ## Deskripsi
 
-Simulator jaringan OSI layer yang dibangun dari nol menggunakan C++17, tanpa API jaringan bawaan. Versi ini mencakup fondasi simulator (M0), Data Link Layer (M1), Network Layer (M2), Transport Layer (M3), Application Layer berbasis Socket API (M4), serta bonus Topology Visualizer, ACL Firewall, dan IP Fragmentation & Reassembly.
+Simulator jaringan OSI layer yang dibangun dari nol menggunakan C++17, tanpa API jaringan bawaan. Versi ini mencakup fondasi simulator (M0), Data Link Layer (M1), Network Layer (M2), Transport Layer (M3), Application Layer berbasis Socket API (M4), serta bonus Topology Visualizer, ACL Firewall, IP Fragmentation & Reassembly, NAT/PAT, dan Dynamic Routing RIPv2.
 
 ## Prerequisites
 
@@ -18,6 +18,7 @@ Simulator jaringan OSI layer yang dibangun dari nol menggunakan C++17, tanpa API
 make          # build executable ./magi
 make run      # build lalu jalankan CLI interaktif
 make test     # jalankan test otomatis indikator M0-M4 + hardening M3 + bonus
+make test-bonus # jalankan pengecekan khusus bonus fragmentation + NAT + RIP
 ./magi        # jalankan executable yang sudah dibuild
 ./magi topology.json   # jalankan dengan topologi awal
 ```
@@ -75,6 +76,10 @@ visualize [file.dot]
 <router> nat
 <router> nat enable <inside_port> <outside_port> [public_ip]
 <router> nat disable
+<router> rip
+<router> rip enable [interval_interaksi]
+<router> rip step
+<router> rip disable
 
 help
 exit / quit
@@ -139,6 +144,13 @@ Magi> H2 tcp_listen 80
 Magi> H1 tcp_connect 203.0.113.20 80
 Magi> R1 nat
 
+# Bonus — Dynamic Routing RIPv2
+Magi> R1 rip enable 3
+Magi> R2 rip enable 3
+Magi> R3 rip enable 3
+Magi> R1 rip step
+Magi> R1 route
+
 Magi> save output.json
 Magi> exit
 ```
@@ -154,7 +166,7 @@ Magi> exit
 │   ├── milestone2/        # IPv4Packet, ICMPMessage
 │   ├── milestone3/        # TCPSegment, TCPSocket, UDPSegment
 │   └── milestone4/        # MagiSocket, DHCP, DNS, HTTP
-│                           # Bonus: visualize DOT, ACL di router, dan IP fragmentation
+│                           # Bonus: visualize DOT, ACL, IP fragmentation, NAT/PAT, RIPv2
 ├── src/
 │   ├── main.cpp
 │   ├── cli.cpp
@@ -170,7 +182,9 @@ Magi> exit
 │   ├── test_milestone4.sh             # Test integrasi DNS/HTTP/DHCP
 │   ├── test_bonus_visualizer_acl.sh   # Test bonus visualizer + ACL firewall
 │   ├── test_bonus_fragmentation.sh    # Test bonus IP fragmentation + reassembly
-│   └── test_bonus_nat.sh              # Test bonus NAT/PAT
+│   ├── test_bonus_nat.sh              # Test bonus NAT/PAT
+│   ├── test_bonus_rip.sh              # Test bonus dynamic routing RIPv2
+│   └── test_bonus_features.sh         # Runner bonus fragmentation + NAT + RIP
 ├── topology.json
 ├── Makefile
 └── README.md
@@ -187,6 +201,7 @@ Magi> exit
 - [x] **Bonus: ACL Firewall (+3)** — router dapat `permit/deny` paket berdasarkan protokol, IP/CIDR, dan port TCP/UDP.
 - [x] **Bonus: IP Fragmentation & Reassembly (+3)** — link memiliki MTU; paket IPv4 oversized difragmentasi dan dirakit ulang di host penerima.
 - [x] **Bonus: NAT/PAT (+4)** — router mentranslasi IP privat ke IP publik dengan port mapping untuk ICMP/TCP/UDP.
+- [x] **Bonus: Dynamic Routing RIPv2 (+5)** — router bertukar route otomatis via simulasi UDP broadcast dan memperbarui tabel routing dinamis.
 
 ## Milestone 4 Ringkas
 

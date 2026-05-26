@@ -25,7 +25,7 @@ SRCS := src/main.cpp \
 
 OBJS := $(SRCS:.cpp=.o)
 
-.PHONY: all run clean test
+.PHONY: all run clean test test-bonus
 
 all: $(TARGET)
 
@@ -46,6 +46,10 @@ test: all
 	bash test/test_bonus_visualizer_acl.sh
 	bash test/test_bonus_fragmentation.sh
 	bash test/test_bonus_nat.sh
+	bash test/test_bonus_rip.sh
+
+test-bonus: all
+	bash test/test_bonus_features.sh
 
 clean:
 	find src -name "*.o" -delete
@@ -56,4 +60,5 @@ help:
 	@echo "make run    — Build dan jalankan"
 	@echo "make clean  — Hapus file build"
 	@echo "make test   — Jalankan semua test indikator milestone"
+	@echo "make test-bonus — Jalankan pengecekan bonus fragmentation, NAT, dan RIP"
 	@echo "make help   — Tampilkan bantuan ini"
