@@ -41,6 +41,7 @@ run: all
 
 test: all
 	bash test/test_all_indicators.sh
+	bash test/test_inter_vlan.sh
 	bash test/test_milestone3_hardening.sh
 	bash test/test_milestone4.sh
 	bash test/test_bonus_visualizer_acl.sh

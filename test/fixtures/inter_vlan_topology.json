@@ -1,0 +1,40 @@
+{
+  "hosts": [
+    {
+      "name": "H10",
+      "ip_address": "192.168.10.10/24",
+      "default_gateway": "192.168.10.1"
+    },
+    {
+      "name": "H20",
+      "ip_address": "192.168.20.20/24",
+      "default_gateway": "192.168.20.1"
+    }
+  ],
+  "switches": [
+    {
+      "name": "SW1",
+      "num_ports": 24,
+      "vlans": [
+        { "port": 1, "mode": "access", "vlan_id": 10 },
+        { "port": 2, "mode": "access", "vlan_id": 20 },
+        { "port": 24, "mode": "trunk" }
+      ]
+    }
+  ],
+  "routers": [
+    {
+      "name": "R1",
+      "interfaces": [
+        { "port": 1, "ip_address": "192.168.10.1/24", "vlan_id": 10 },
+        { "port": 1, "ip_address": "192.168.20.1/24", "vlan_id": 20 }
+      ],
+      "routing_table": []
+    }
+  ],
+  "links": [
+    { "endpoints": ["H10:1", "SW1:1"], "delay": 1 },
+    { "endpoints": ["H20:1", "SW1:2"], "delay": 1 },
+    { "endpoints": ["SW1:24", "R1:1"], "delay": 1 }
+  ]
+}
