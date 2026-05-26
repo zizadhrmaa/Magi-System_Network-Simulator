@@ -41,6 +41,8 @@ void CLI::run() {
         if (start == std::string::npos) continue;
         line = line.substr(start, end - start + 1);
         processCommand(line);
+        if (!running_) break;
+        Simulator::getInstance().tickRip(false);
     }
     std::cout << "[Magi] Simulator dimatikan. God's in his heaven...\n";
 }
@@ -73,7 +75,7 @@ void CLI::processCommand(const std::string& line) {
     static const std::vector<std::string> nodeSubcmds = {
         "ping", "traceroute", "tcp_listen", "tcp_connect", "tcp_close", "http_get", "http_server",
         "dhcp_discover", "dhcp_configure", "dhcp_leases",
-        "dns_add", "dns_records", "dns_serve", "route", "mac", "arp", "acl"
+        "dns_add", "dns_records", "dns_serve", "route", "mac", "arp", "acl", "nat", "rip"
     };
 
     auto& nodes = Simulator::getInstance().nodes;
@@ -292,6 +294,35 @@ void CLI::processCommand(const std::string& line) {
                                   << "  <router> nat enable <inside_port> <outside_port> [public_ip]\n"
                                   << "  <router> nat disable\n";
                     }
+                } else if (subcmd == "rip") {
+                    if (args.size() == 2 || (args.size() >= 3 && args[2] == "show")) {
+                        router->showRip();
+                    } else if (args.size() >= 3 && args[2] == "enable") {
+                        int interval = 3;
+                        if (args.size() >= 4) {
+                            try {
+                                size_t p = 0;
+                                interval = std::stoi(args[3], &p);
+                                if (p != args[3].size()) throw std::invalid_argument("interval");
+                            } catch (...) {
+                                std::cout << "Penggunaan: <router> rip enable [interval_interaksi]\n";
+                                return;
+                            }
+                        }
+                        router->enableRip(interval);
+                        Simulator::getInstance().tickRip(true);
+                    } else if (args.size() >= 3 && args[2] == "disable") {
+                        router->disableRip();
+                    } else if (args.size() >= 3 && args[2] == "step") {
+                        Simulator::getInstance().runRipRound(true);
+                    } else {
+                        std::cout << "Penggunaan:\n"
+                                  << "  <router> rip\n"
+                                  << "  <router> rip show\n"
+                                  << "  <router> rip enable [interval_interaksi]\n"
+                                  << "  <router> rip step\n"
+                                  << "  <router> rip disable\n";
+                    }
                 }
                 else std::cout << "Error: subperintah '" << subcmd << "' tidak dikenal untuk router.\n";
             }
@@ -411,6 +442,10 @@ Milestone 2 — Network Layer:
   <router> nat
   <router> nat enable <inside_port> <outside_port> [public_ip]
   <router> nat disable
+  <router> rip
+  <router> rip enable [interval_interaksi]
+  <router> rip step
+  <router> rip disable
 
 Milestone 3 — Transport Layer:
   <host>   tcp_listen <port>
@@ -434,6 +469,8 @@ Milestone 5 Bonus:
   <router> acl add deny tcp any 10.0.0.5 any 80
   <router> acl add deny icmp 192.168.1.0/24 10.0.0.0/8
   <router> nat enable 1 2 203.0.113.1
+  <router> rip enable 3
+  <router> rip step
   link H1 SW1:1 0 68       # contoh MTU kecil untuk IP fragmentation
 
 Umum:

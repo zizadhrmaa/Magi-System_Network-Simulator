@@ -22,12 +22,16 @@ struct RoutingEntry {
     };
 
     int vlanId;
+    bool ripDynamic;
+    int metric;
 
     RoutingEntry()
-        : destination(), nextHop(), interface(-1), vlanId(-1) {}
+        : destination(), nextHop(), interface(-1), vlanId(-1), ripDynamic(false), metric(1) {}
 
-    RoutingEntry(const std::string& dest, const std::string& hop, int iface, int vlan = -1)
-        : destination(dest), nextHop(hop), interface(iface), vlanId(vlan) {}
+    RoutingEntry(const std::string& dest, const std::string& hop, int iface, int vlan = -1,
+                 bool dynamic = false, int routeMetric = 1)
+        : destination(dest), nextHop(hop), interface(iface), vlanId(vlan),
+          ripDynamic(dynamic), metric(routeMetric) {}
 };
 class Node : public std::enable_shared_from_this<Node> {
 public:

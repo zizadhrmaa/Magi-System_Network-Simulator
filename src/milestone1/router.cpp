@@ -213,6 +213,66 @@ void Router::showNat() const {
     std::cout << "==============================\n\n";
 }
 
+bool Router::enableRip(int intervalCommands) {
+    if (intervalCommands <= 0) intervalCommands = 3;
+    ripConfig.enabled = true;
+    ripConfig.intervalCommands = intervalCommands;
+    std::cout << "[" << name << "] RIPv2 aktif (UDP broadcast 224.0.0.9, interval "
+              << ripConfig.intervalCommands << " interaksi CLI).\n";
+    return true;
+}
+
+void Router::disableRip() {
+    ripConfig = RipConfig{};
+    clearRipRoutes();
+    std::cout << "[" << name << "] RIPv2 dimatikan; route dinamis RIP dihapus.\n";
+}
+
+void Router::showRip() const {
+    std::cout << "\n=== RIPv2: " << name << " ===\n";
+    if (!ripConfig.enabled) {
+        std::cout << "  disabled\n";
+    } else {
+        std::cout << "  enabled: yes\n";
+        std::cout << "  transport: UDP broadcast 224.0.0.9:520 (simulated)\n";
+        std::cout << "  interval: " << ripConfig.intervalCommands << " CLI interaction(s)\n";
+        int count = 0;
+        for (const auto& r : routingTable) if (r.ripDynamic) count++;
+        std::cout << "  dynamic routes: " << count << "\n";
+    }
+    std::cout << "==============================\n\n";
+}
+
+void Router::clearRipRoutes() {
+    routingTable.erase(std::remove_if(routingTable.begin(), routingTable.end(),
+        [](const RoutingEntry& e) { return e.ripDynamic; }), routingTable.end());
+}
+
+void Router::addRipRoute(const std::string& destination, const std::string& nextHop,
+                         int outPort, int vlanId, int metric) {
+    if (metric <= 0) metric = 1;
+    if (metric > 16) metric = 16;
+    for (const auto& e : routingTable) {
+        if (!e.ripDynamic && e.destination == destination) return;
+    }
+    for (auto& e : routingTable) {
+        if (e.ripDynamic && e.destination == destination) {
+            if (metric < e.metric || e.interface != outPort || e.nextHop != nextHop || e.vlanId != vlanId) {
+                e.nextHop = nextHop;
+                e.interface = outPort;
+                e.vlanId = vlanId;
+                e.metric = metric;
+            }
+            return;
+        }
+    }
+    routingTable.emplace_back(destination, nextHop, outPort, vlanId, true, metric);
+}
+
+std::vector<Router::L3Interface> Router::getL3Interfaces() const {
+    return configuredL3Interfaces();
+}
+
 std::string Router::natPublicIp() const {
     if (!natConfig.publicIp.empty()) return natConfig.publicIp;
     if (natConfig.outsidePort > 0) {
@@ -1018,8 +1078,10 @@ void Router::showRoutingTable() const {
     std::cout << "  " << std::left << std::setw(22) << "Destination"
               << std::setw(18) << "Next Hop"
               << std::setw(10) << "Interface"
-              << "VLAN\n";
-    std::cout << "  " << std::string(60, '-') << "\n";
+              << std::setw(8)  << "VLAN"
+              << std::setw(10) << "Proto"
+              << "Metric\n";
+    std::cout << "  " << std::string(82, '-') << "\n";
 
     for (const auto& l3 : configuredL3Interfaces()) {
         if (l3.ipAddress.empty()) continue;
@@ -1033,14 +1095,18 @@ void Router::showRoutingTable() const {
         std::cout << "  " << std::setw(22) << dest
                   << std::setw(18) << "directly connected"
                   << std::setw(10) << ("Port" + std::to_string(l3.port))
-                  << (l3.vlanId >= 0 ? std::to_string(l3.vlanId) : "-") << "\n";
+                  << std::setw(8)  << (l3.vlanId >= 0 ? std::to_string(l3.vlanId) : "-")
+                  << std::setw(10) << "connected"
+                  << "0\n";
     }
 
     for (auto& e : routingTable)
         std::cout << "  " << std::setw(22) << e.destination
                   << std::setw(18) << e.nextHop
                   << std::setw(10) << ("Port" + std::to_string(e.interface))
-                  << (e.vlanId >= 0 ? std::to_string(e.vlanId) : "-") << "\n";
+                  << std::setw(8)  << (e.vlanId >= 0 ? std::to_string(e.vlanId) : "-")
+                  << std::setw(10) << (e.ripDynamic ? "rip" : "static")
+                  << e.metric << "\n";
     std::cout << "==============================\n\n";
 }
 

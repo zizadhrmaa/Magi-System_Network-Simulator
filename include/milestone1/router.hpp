@@ -56,6 +56,13 @@ public:
     NatConfig natConfig;
     std::vector<NatMapping> natMappings;
 
+    struct RipConfig {
+        bool enabled = false;
+        int intervalCommands = 3;
+    };
+
+    RipConfig ripConfig;
+
     explicit Router(const std::string& name);
 
     void addL3Interface(int port, const std::string& ipAddress, int vlanId = -1);
@@ -75,6 +82,14 @@ public:
     bool configureNat(int insidePort, int outsidePort, const std::string& publicIp = "");
     void disableNat();
     void showNat() const;
+
+    bool enableRip(int intervalCommands = 3);
+    void disableRip();
+    void showRip() const;
+    void clearRipRoutes();
+    void addRipRoute(const std::string& destination, const std::string& nextHop,
+                     int outPort, int vlanId, int metric);
+    std::vector<L3Interface> getL3Interfaces() const;
 
 private:
     struct PendingIPv4 {

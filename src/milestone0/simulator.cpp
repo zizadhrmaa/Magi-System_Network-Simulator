@@ -12,6 +12,9 @@
 #include <stdexcept>
 #include <cctype>
 #include <limits>
+#include <queue>
+#include <set>
+#include <cstdint>
 
 Simulator& Simulator::getInstance() {
     static Simulator instance;
@@ -347,6 +350,7 @@ bool Simulator::save(const std::string& filename) const {
 
             Json rtArr(Json::Array{});
             for (auto& entry : node->routingTable) {
+                if (entry.ripDynamic) continue;
                 Json re(Json::Object{});
                 re["destination"] = Json(entry.destination);
                 re["next_hop"]    = Json(entry.nextHop);
@@ -387,6 +391,13 @@ bool Simulator::save(const std::string& filename) const {
                 if (!router->natConfig.publicIp.empty())
                     nat["public_ip"] = Json(router->natConfig.publicIp);
                 n["nat"] = nat;
+            }
+
+            if (router && router->ripConfig.enabled) {
+                Json rip(Json::Object{});
+                rip["enabled"] = Json(true);
+                rip["interval"] = Json(router->ripConfig.intervalCommands);
+                n["rip"] = rip;
             }
 
             routers.push_back(n);
@@ -473,6 +484,8 @@ bool Simulator::visualize(const std::string& filename) const {
                 if (router->natConfig.enabled)
                     label += "\nNAT: P" + std::to_string(router->natConfig.insidePort)
                            + " -> P" + std::to_string(router->natConfig.outsidePort);
+                if (router->ripConfig.enabled)
+                    label += "\nRIPv2: on (" + std::to_string(router->ripConfig.intervalCommands) + ")";
             }
         }
 
@@ -501,6 +514,155 @@ bool Simulator::visualize(const std::string& filename) const {
     std::cout << "[Simulator] Visualisasi topologi diekspor ke '" << filename << "' (format DOT).\n";
     std::cout << "[Simulator] Opsional render: dot -Tpng " << filename << " -o topology.png\n";
     return true;
+}
+
+namespace {
+std::string cidrNetwork(const std::string& cidr) {
+    int prefix = prefixFromCidr(cidr);
+    auto ipB = ipToBytes(ipFromCidr(cidr));
+    uint32_t addr = (uint32_t(ipB[0]) << 24) | (uint32_t(ipB[1]) << 16)
+                  | (uint32_t(ipB[2]) << 8) | ipB[3];
+    uint32_t mask = prefix == 0 ? 0 : (~uint32_t(0) << (32 - prefix));
+    uint32_t net = addr & mask;
+    uint8_t nb[4] = { uint8_t(net >> 24), uint8_t(net >> 16), uint8_t(net >> 8), uint8_t(net) };
+    return bytesToIp(nb) + "/" + std::to_string(prefix);
+}
+
+struct RipNeighbor {
+    std::string name;
+    int localPort = -1;
+    int localVlan = -1;
+    std::string nextHopIp;
+};
+}
+
+bool Simulator::hasRipEnabled() const {
+    for (const auto& [name, node] : nodes) {
+        (void)name;
+        if (node->type != NodeType::ROUTER) continue;
+        auto router = std::dynamic_pointer_cast<Router>(node);
+        if (router && router->ripConfig.enabled) return true;
+    }
+    return false;
+}
+
+void Simulator::tickRip(bool force) {
+    if (!hasRipEnabled()) return;
+    int interval = 3;
+    for (const auto& [name, node] : nodes) {
+        (void)name;
+        auto router = std::dynamic_pointer_cast<Router>(node);
+        if (router && router->ripConfig.enabled && router->ripConfig.intervalCommands > 0)
+            interval = std::min(interval, router->ripConfig.intervalCommands);
+    }
+    if (force) {
+        runRipRound(true);
+        ripCommandCounter_ = 0;
+        return;
+    }
+    ripCommandCounter_++;
+    if (ripCommandCounter_ >= interval) {
+        runRipRound(true);
+        ripCommandCounter_ = 0;
+    }
+}
+
+void Simulator::runRipRound(bool verbose) {
+    std::map<std::string, std::shared_ptr<Router>> routers;
+    for (const auto& [name, node] : nodes) {
+        if (node->type != NodeType::ROUTER) continue;
+        auto router = std::dynamic_pointer_cast<Router>(node);
+        if (router && router->ripConfig.enabled) routers[name] = router;
+    }
+    if (routers.empty()) return;
+
+    std::map<std::string, std::vector<RipNeighbor>> graph;
+    auto l3ForPort = [](const std::shared_ptr<Router>& router, int port) -> Router::L3Interface {
+        for (const auto& l3 : router->getL3Interfaces()) {
+            if (l3.port == port && l3.vlanId < 0) return l3;
+        }
+        for (const auto& l3 : router->getL3Interfaces()) {
+            if (l3.port == port) return l3;
+        }
+        return Router::L3Interface{};
+    };
+
+    for (const auto& link : links) {
+        if (!link || !link->isActive()) continue;
+        Interface* a = link->interfaceA;
+        Interface* b = link->interfaceB;
+        if (!a || !b) continue;
+        auto an = a->getNode();
+        auto bn = b->getNode();
+        if (!an || !bn || an->type != NodeType::ROUTER || bn->type != NodeType::ROUTER) continue;
+        auto ar = std::dynamic_pointer_cast<Router>(an);
+        auto br = std::dynamic_pointer_cast<Router>(bn);
+        if (!ar || !br || !ar->ripConfig.enabled || !br->ripConfig.enabled) continue;
+
+        auto al3 = l3ForPort(ar, a->portNumber);
+        auto bl3 = l3ForPort(br, b->portNumber);
+        if (al3.ipAddress.empty() || bl3.ipAddress.empty()) continue;
+
+        graph[ar->name].push_back({br->name, a->portNumber, al3.vlanId, ipFromCidr(bl3.ipAddress)});
+        graph[br->name].push_back({ar->name, b->portNumber, bl3.vlanId, ipFromCidr(al3.ipAddress)});
+    }
+
+    std::map<std::string, std::set<std::string>> directNetworks;
+    for (const auto& [name, router] : routers) {
+        for (const auto& l3 : router->getL3Interfaces()) {
+            if (l3.ipAddress.empty()) continue;
+            auto it = router->interfaces.find(l3.port);
+            if (it == router->interfaces.end() || !it->second || !it->second->isConnected()) continue;
+            try {
+                directNetworks[name].insert(cidrNetwork(l3.ipAddress));
+            } catch (...) {
+            }
+        }
+    }
+
+    for (auto& [name, router] : routers) {
+        (void)name;
+        router->clearRipRoutes();
+    }
+
+    int updates = 0;
+    for (const auto& [srcName, srcRouter] : routers) {
+        std::queue<std::string> q;
+        std::map<std::string, int> dist;
+        std::map<std::string, RipNeighbor> firstHop;
+        q.push(srcName);
+        dist[srcName] = 0;
+
+        while (!q.empty()) {
+            std::string cur = q.front();
+            q.pop();
+            for (const auto& neighbor : graph[cur]) {
+                if (dist.count(neighbor.name)) continue;
+                dist[neighbor.name] = dist[cur] + 1;
+                firstHop[neighbor.name] = (cur == srcName) ? neighbor : firstHop[cur];
+                q.push(neighbor.name);
+            }
+        }
+
+        for (const auto& [dstRouterName, networks] : directNetworks) {
+            if (dstRouterName == srcName) continue;
+            if (!dist.count(dstRouterName)) continue;
+            int metric = std::min(16, dist[dstRouterName]);
+            if (metric >= 16) continue;
+            auto hop = firstHop[dstRouterName];
+            for (const auto& network : networks) {
+                if (directNetworks[srcName].count(network)) continue;
+                srcRouter->addRipRoute(network, hop.nextHopIp, hop.localPort, hop.localVlan, metric);
+                updates++;
+            }
+        }
+    }
+
+    if (verbose) {
+        std::cout << "[RIPv2] UDP broadcast 224.0.0.9:520 — "
+                  << routers.size() << " router aktif, " << updates
+                  << " route dinamis dihitung ulang.\n";
+    }
 }
 
 bool Simulator::load(const std::string& filename) {
@@ -614,6 +776,13 @@ bool Simulator::load(const std::string& filename) {
                     std::string publicIp = nat.contains("public_ip") ? nat["public_ip"].get_string() : "";
                     router->configureNat(insidePort, outsidePort, publicIp);
                 }
+            }
+
+            if (router && r.contains("rip")) {
+                const Json& rip = r["rip"];
+                bool enabled = rip.contains("enabled") ? rip["enabled"].get_bool() : true;
+                int interval = rip.contains("interval") ? rip["interval"].get_int() : 3;
+                if (enabled) router->enableRip(interval);
             }
         }
     }

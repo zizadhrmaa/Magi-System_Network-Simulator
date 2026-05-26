@@ -38,6 +38,9 @@ public:
     bool load(const std::string& filename = "topology.json");
 
     void clear();
+    void tickRip(bool force = false);
+    void runRipRound(bool verbose = true);
+    bool hasRipEnabled() const;
 
 private:
     Simulator() = default;
@@ -54,4 +57,6 @@ private:
     bool resolveLinkPort(const std::shared_ptr<Node>& node, const Endpoint& endpoint, int& port) const;
     bool resolveUnlinkPort(const std::shared_ptr<Node>& node, const Endpoint& endpoint, int& port) const;
     bool validatePortForNode(const std::shared_ptr<Node>& node, int port) const;
+
+    int ripCommandCounter_ = 0;
 };
